@@ -43,9 +43,6 @@ def parse_args():
     parser.add_argument('--output-dir', type=Path, default=os.environ.get('OUTPUT_DIR'),
                         help='Output directory; defaults to a new timestamped directory')
     args = parser.parse_args()
-    args.import_depth_mode = os.environ.get('IMPORT_DEPTH_MODE', 'plane')
-    if args.import_depth_mode not in ('plane', 'rgbd'):
-        parser.error('IMPORT_DEPTH_MODE must be plane or rgbd')
     args.forward = float(os.environ.get('CAMERA_DOLLY_FORWARD', '0.15'))
     args.sideways = float(os.environ.get('CAMERA_DOLLY_SIDEWAYS', '0.20'))
     return args
@@ -75,13 +72,25 @@ EXAMPLE = 'cat'
 PROMPT = 'An orange cat sitting on the tabletop behind the monitor next to the man. The man cups a lit red candle with a melted wax puddle at the base between his hands. The cat is batting at the tip of the candle flame. They are sitting in a video recording studio.'
 
 
+def render_inserted_rgbd(scene, source_id):
+    """Project an inserted source with shared RGB-D visibility at the first camera."""
+    from cosmos_predict1.diffusion.inference.composite_scene import build_composite_scene
+
+    cache = build_composite_scene(scene, device='cpu')
+    poses, intrinsics = scene.cameras(device='cpu')
+    rendered = cache.render_diagnostics(poses[:, :1], intrinsics[:, :1], include_rgb=True)
+    source_index = rendered['source_ids'].index(source_id)
+    visible = rendered['winners'][0, 0, ..., 0] == source_index
+    return rendered['rgb'][0, 0, 0], rendered['depth'][0, 0, 0], visible
+
+
 def prepare(args, root):
     from dataclasses import replace
     import torch
     from scripts import evaluate_real_cache_mvp as mvp
     from scripts.composite_examples.camera_path import dolly_path
 
-    depth_mode, forward, sideways = args.import_depth_mode, args.forward, args.sideways
+    forward, sideways = args.forward, args.sideways
     arguments = [
         '--environment-batch', 'batch_0007', '--object-batch', 'batch_0002',
         '--box', '62', '43', '189', '173',
@@ -91,32 +100,14 @@ def prepare(args, root):
         '--object-depth-multiplier', os.environ.get('CAT_DEPTH_MULTIPLIER', '0.95'),
     ]
     arguments += ['--trajectory', 'lateral', '--camera-travel', '0', '--output-dir', str(root / 'inputs')]
-    object_batch = arguments[arguments.index('--object-batch') + 1]
-    load_rgbd = mvp.load_source
     export_previews = mvp.export_previews
-
-    def load_source(batch):
-        prepared = load_rgbd(batch)
-        if batch == object_batch and depth_mode == 'plane':
-            # A textured plane preserves the imported first-frame silhouette.
-            # Keep destination depth intact for monitor/bed occlusion. Persist this
-            # preparation before labeling, so fingerprints describe actual geometry.
-            obs = prepared.observations[mvp.KEY]
-            depth = obs.depth[obs.geometry_mask].median()
-            observation = replace(obs, depth=torch.full_like(obs.depth, float(depth)))
-            prepared = replace(prepared, observations={mvp.KEY: observation},
-                               preparation=dict(prepared.preparation,
-                                                imported_depth_mode='plane', plane_depth=float(depth)))
-            print(f'Imported {batch}: planar depth proxy at {float(depth):.6g}')
-        return prepared
 
     @torch.inference_mode()
     def replace_camera(scene, root):
         import os
-        import cv2
         import numpy as np
         from PIL import Image
-        from cosmos_predict1.diffusion.inference.composite_scene import load_prepared_source
+        from cosmos_predict1.diffusion.inference.composite_scene import load_prepared_source, SceneSource
         from cosmos_predict1.diffusion.inference.instance_labeling import load_labeled_source
         environment_source = next(s for s in scene.sources if s.source_id == scene.environment_source)
         prepared = load_prepared_source(environment_source.prepared_path, environment_source.fingerprint)
@@ -159,31 +150,34 @@ def prepare(args, root):
         if not mask.any() or not mask[205:218, 175:235].any():
             raise ValueError('Candle segmentation did not include its base wax')
         ys, xs = torch.where(mask)
-        # A planar copy preserves flame and puddle silhouette; original RGB-D/masks
-        # remain saved above. Its lowest selected pixels touch the fitted tabletop.
-        source_depth = float(candle_obs.depth[mask].median())
+        # Retain each candle pixel's observed depth. Anchor its lowest selected
+        # pixels to the fitted tabletop without flattening the surface relief.
         rays = torch.linalg.solve(candle_obs.intrinsics,
                                  torch.stack((xs.float(), ys.float(), torch.ones_like(xs).float())))
-        points = rays.T * source_depth
+        points = rays.T * candle_obs.depth[ys, xs, None]
         placement, placed_depth = mvp.object_placement(points, ys, env, base_pixel, candle_height)
         placement[:3, :] *= target_depth / placed_depth
         old_pivot = points[ys >= ys.max() - 2].median(dim=0).values
         base_pivot = points[ys == ys.max()].median(dim=0).values
         placement[:3, 3] += placement[:3, :3] @ (old_pivot - base_pivot)
-        plane = placement[:3, :3].clone()
-        plane[:, 2] += placement[:3, 3] / source_depth
-        homography = env.intrinsics @ plane @ torch.linalg.inv(candle_obs.intrinsics)
-        h, w = env.depth.shape
-        kwargs = dict(dsize=(w, h), flags=cv2.INTER_NEAREST)
-        projected_mask = cv2.warpPerspective(mask.byte().numpy(), homography.numpy(), **kwargs).astype(bool)
-        rgb = cv2.warpPerspective(candle_obs.rgb.permute(1, 2, 0).numpy(), homography.numpy(), **kwargs)
+        candle_source = SceneSource(
+            'candle_original', root / 'candle_original.npz', root / 'candle_original_labels',
+            candle_labels.source_fingerprint, list(candle_labels.registry.names),
+            source_transform=placement,
+        )
+        insertion_scene = mvp.SceneSpec(
+            sources=[environment_source, candle_source],
+            environment_source=scene.environment_source,
+            target_w2cs=env.w2c[None, None], target_intrinsics=env.intrinsics[None, None],
+            image_size=scene.image_size,
+        )
+        rgb, depth, visible = render_inserted_rgbd(insertion_scene, 'candle_original')
         retained = (labels == 0) & env.geometry_mask
-        visible = torch.from_numpy(projected_mask) & (~retained | (target_depth < env.depth))
         if not visible.any():
             raise ValueError('Replacement candle is completely occluded')
         new_rgb, new_depth = env.rgb.clone(), env.depth.clone()
-        new_rgb[:, visible] = torch.from_numpy(rgb).permute(2, 0, 1)[:, visible]
-        new_depth[visible] = target_depth
+        new_rgb[:, visible] = rgb[:, visible]
+        new_depth[visible] = depth[visible]
         validity = retained | visible
         updated = replace(prepared, observations={mvp.KEY: replace(
             env, rgb=new_rgb, depth=new_depth, geometry_mask=validity)},
@@ -205,7 +199,7 @@ def prepare(args, root):
         (root / 'camera_replacement.json').write_text(json.dumps(dict(
             source_batch='batch_0008', target_base=list(base_pixel), height=candle_height,
             contact_surface='Plane fitted to visible tabletop below the removed camera',
-            target_depth=target_depth, placement=placement.tolist(),
+            target_depth=target_depth, placement=placement.tolist(), geometry='source_rgbd',
             removed_camera_pixels=int(removed.sum()), visible_candle_pixels=int(visible.sum()),
             conditioning='Candle baked into environment RGB-D; cat retains second buffer',
             holes='Uncovered removed-camera pixels remain invalid for diffusion completion',
@@ -226,7 +220,6 @@ def prepare(args, root):
         print(f'Camera dolly: forward={forward:g}, sideways={sideways:g}')
         export_previews(cache, poses, intrinsics, root)
 
-    mvp.load_source = load_source
     mvp.export_previews = export_dolly
     mvp.main(arguments)
 

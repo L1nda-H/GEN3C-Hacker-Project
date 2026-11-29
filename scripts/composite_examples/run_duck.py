@@ -43,9 +43,6 @@ def parse_args():
     parser.add_argument('--output-dir', type=Path, default=os.environ.get('OUTPUT_DIR'),
                         help='Output directory; defaults to a new timestamped directory')
     args = parser.parse_args()
-    args.import_depth_mode = os.environ.get('IMPORT_DEPTH_MODE', 'plane')
-    if args.import_depth_mode not in ('plane', 'rgbd'):
-        parser.error('IMPORT_DEPTH_MODE must be plane or rgbd')
     args.forward = float(os.environ.get('CAMERA_DOLLY_FORWARD', '0.15'))
     args.sideways = float(os.environ.get('CAMERA_DOLLY_SIDEWAYS', '0.20'))
     return args
@@ -76,20 +73,17 @@ PROMPT = 'A giant yellow rubber duck sitting on the ocean surface in a seaside t
 
 
 def prepare(args, root):
-    from dataclasses import replace
     import torch
     from scripts import evaluate_real_cache_mvp as mvp
     from scripts.composite_examples.camera_path import dolly_path
 
-    depth_mode, forward, sideways = args.import_depth_mode, args.forward, args.sideways
+    forward, sideways = args.forward, args.sideways
     arguments = [
         '--environment-batch', 'batch_0001', '--object-batch', 'batch_0000',
         '--box', '136', '34', '224', '206',
         '--target-base', '160', '204', '--object-height', '120',
     ]
     arguments += ['--trajectory', 'lateral', '--camera-travel', '0', '--output-dir', str(root / 'inputs')]
-    object_batch = arguments[arguments.index('--object-batch') + 1]
-    load_rgbd = mvp.load_source
     export_previews = mvp.export_previews
     object_placement = mvp.object_placement
 
@@ -110,21 +104,6 @@ def prepare(args, root):
         print(f'Duck water contact: pixel=({u}, {v}), depth={water_depth:.6g}')
         return placement, water_depth
 
-    def load_source(batch):
-        prepared = load_rgbd(batch)
-        if batch == object_batch and depth_mode == 'plane':
-            # A textured plane preserves the imported first-frame silhouette.
-            # Keep destination depth intact for monitor/bed occlusion. Persist this
-            # preparation before labeling, so fingerprints describe actual geometry.
-            obs = prepared.observations[mvp.KEY]
-            depth = obs.depth[obs.geometry_mask].median()
-            observation = replace(obs, depth=torch.full_like(obs.depth, float(depth)))
-            prepared = replace(prepared, observations={mvp.KEY: observation},
-                               preparation=dict(prepared.preparation,
-                                                imported_depth_mode='plane', plane_depth=float(depth)))
-            print(f'Imported {batch}: planar depth proxy at {float(depth):.6g}')
-        return prepared
-
     def export_dolly(cache, poses, intrinsics, root):
         scene = mvp.SceneSpec.load(root / 'scene.json')
         poses = dolly_path(scene, poses.shape[1], forward, sideways)
@@ -135,7 +114,6 @@ def prepare(args, root):
         print(f'Camera dolly: forward={forward:g}, sideways={sideways:g}')
         export_previews(cache, poses, intrinsics, root)
 
-    mvp.load_source = load_source
     mvp.export_previews = export_dolly
     mvp.object_placement = place_on_water
     mvp.main(arguments)
