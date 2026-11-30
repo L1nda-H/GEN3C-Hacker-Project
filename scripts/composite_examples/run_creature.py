@@ -13,6 +13,8 @@ import sys
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
+from scripts.composite_examples.sdamodal import sdamodal_arguments
+
 
 class Tee:
     def __init__(self, stream, log):
@@ -55,6 +57,7 @@ def preflight(args):
         checkpoint = Path(os.environ.get('CHECKPOINT_DIR', 'checkpoints')) / 'Gen3C-Cosmos-7B/model.pt'
         if not checkpoint.is_file():
             raise FileNotFoundError(f'Missing {checkpoint}; see docs/GCP_COMPOSITE_INFERENCE.md')
+        sdamodal_arguments()
         import megatron.core
         import transformer_engine.pytorch
     if not args.generate_only:
@@ -138,6 +141,7 @@ def generate(root, trajectory=None):
         sys.executable, '-m', 'cosmos_predict1.diffusion.inference.gen3c_composite',
         '--scene_spec', str(scene_path),
         '--checkpoint_dir', os.environ.get('CHECKPOINT_DIR', 'checkpoints'),
+        *sdamodal_arguments(),
         '--prompt', prompt, '--num_video_frames', '121', '--height', '704', '--width', '1280',
         '--fps', '24', '--guidance', os.environ.get('GUIDANCE', '1'),
         '--seed', os.environ.get('SEED', '1'), '--num_steps', os.environ.get('NUM_STEPS', '35'),

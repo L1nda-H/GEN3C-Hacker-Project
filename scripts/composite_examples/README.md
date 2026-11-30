@@ -28,6 +28,14 @@ checkpoints to be installed already. Each uses all four offload flags and disabl
 guardrails, matching the GCP guide's inference command. Downloads and environment
 installation remain the setup steps in those guides.
 
+Generation in all three demos uses SDAmodal to mark predicted missing object
+coverage as unknown in the GEN3C conditioning. Place the released checkpoint at
+`checkpoints/ckpt_SDAmodal.tar` or set `SDAMODAL_CHECKPOINT` to its path.
+DIFT defaults to `sd2-community/stable-diffusion-2-1`. Set `SDAMODAL_DIFT_MODEL`
+to use a different model ID or a local Diffusers directory. CPU-only preparation
+can run without these weights.
+[SDAmodal setup](../../docs/SDAMODAL_INTEGRATION.md)
+
 | Case | Composition | Placement in 320 × 240 preview |
 | --- | --- | --- |
 | `duck` | Duck body from `batch_0000` in `batch_0001` | Feet excluded; body height 120 pixels (half the image); lowest body pixels anchored to the measured water surface at (160, 204), with no foreground depth offset |

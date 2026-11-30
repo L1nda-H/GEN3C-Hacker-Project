@@ -105,23 +105,20 @@ The first seed is always built from source RGB using the image-space compositor.
 There is no seed-strategy flag or rendered/provided fallback. The first camera
 must match the environment source pose and remain within its image field of
 view. Seed RGB has no spatial coverage mask; warp conditioning does carry
-binary coverage. All selected sources share one joint depth test, with each
-winning surface routed into its source buffer. Selected objects from the same
-source share that buffer. Buffers are ordered by sorted source ID, recorded as
-`conditioning_source_ids` in the
-manifest. Closer geometry occludes farther geometry across sources, including
-the environment. Hidden RGB, depth, and coverage are cleared to -1/0/0. Sources
-with no selection are omitted; empty or fully hidden selected sources retain slots.
+binary coverage. All selected sources share one joint depth test. Each winning
+surface is routed into its source's review buffer. Selected objects from the
+same source share that buffer. The manifest records the sorted buffer order as
+`conditioning_source_ids`. Closer geometry occludes farther geometry across
+sources, including the environment. Hidden RGB, depth, and coverage are cleared
+to -1/0/0. Empty or fully hidden selected sources retain their review buffers.
 Source placement must establish consistent destination positions and scale;
 back-projection alone does not align unrelated scenes.
 
-The existing model independently encodes each RGB and mask buffer, concatenates
-those latents along channels, and pads unused slots with zero latents. The
-number of buffers must not exceed the checkpoint's `frame_buffer_max` (currently
-2 in the GEN3C inference configuration); generation rejects overflow rather than
-silently discarding sources or changing model capacity. Model weights and APIs
-are unchanged. This is the current code's latent concatenation strategy, not
-the paper's feature max pooling.
+Before encoding, the pipeline combines the visible RGB from all sources into
+one video and takes the union of their coverage masks. This single RGB and mask
+pair occupies the first checkpoint slot. The encoder fills the second slot with
+zero latents. The number of scene sources is independent of the checkpoint's
+slot count. The manifest records this as `fused_rgb_coverage`.
 
 `render_diagnostics()` returns a combined scene render with optional RGB.
 `render_conditioning()` routes the same joint winners into separate source
@@ -160,13 +157,6 @@ provide `source_w2c=[4,4]` and `source_intrinsics=[3,3]` tensors in `add_source(
 The scene builder supplies those runtime cameras automatically. No cache,
 scene, or prepared-source artifact migration is required. `generation.json`
 records the actual renderer settings under `renderer`.
-
-For a synthetic preview without model weights:
-
-```bash
-python -m scripts.preview_composite_render \
-    --output-dir outputs/composite_adaptive_preview
-```
 
 CPU tests establish contract and synthetic geometry behavior; CUDA render time,
 peak memory, real-image silhouettes and moving-camera GEN3C quality remain
