@@ -444,9 +444,32 @@ class Cache3D_Composite:
                 )
         return self._joint_table
 
-    def _render_frames(self, poses, intrinsics, *, rgb, depth, diagnostics, source_slots=None):
+    def iter_object_renders(self, target_w2cs, target_intrinsics, start_frame_idx=0):
+        """Yield (source_id, instance_id, absolute start, RGB, coverage) for isolated objects."""
+        poses, intrinsics = self._target_cameras(target_w2cs, target_intrinsics, start_frame_idx)
+        source_ids = self._render_tables(rgb=True, diagnostics=True)
+        for source_id in source_ids:
+            table = self._sample_tables[source_id]
+            ids = table.metadata[:, 1].contiguous()
+            for instance_id in sorted(set(self.selections[source_id]) - {0}):
+                first = int(torch.searchsorted(ids, instance_id))
+                last = int(torch.searchsorted(ids, instance_id, right=True))
+                samples = _SampleTable(table.points[first:last], table.colors[first:last], None,
+                                       table.tangents[first:last])
+                for start in range(0, len(poses), self.frame_chunk_size):
+                    end = start + self.frame_chunk_size
+                    with torch.no_grad(), torch.autocast(device_type=poses.device.type, enabled=False):
+                        rendered = self._render_frames(poses[start:end], intrinsics[start:end],
+                                                       rgb=True, depth=False, diagnostics=False, table=samples)
+                    image = rendered['rgb'][0, :, 0]
+                    coverage = rendered['coverage'][0, :, 0, 0]
+                    yield source_id, instance_id, start_frame_idx + start, image, coverage
+
+    def _render_frames(self, poses, intrinsics, *, rgb, depth, diagnostics, source_slots=None,
+                       include_environment_winner=False, table=None):
         # Ownership needs sample metadata, but never full diagnostic outputs.
-        table = self._joint_render_table(rgb=rgb, diagnostics=diagnostics or source_slots is not None)
+        if table is None:
+            table = self._joint_render_table(rgb=rgb, diagnostics=diagnostics or source_slots is not None)
         slots = 1 if source_slots is None else max(source_slots) + 1
         slot_map = None if source_slots is None else torch.tensor(source_slots, dtype=torch.int64)
         points, colors, metadata = table.points, table.colors, table.metadata
@@ -460,6 +483,9 @@ class Cache3D_Composite:
         coverage = torch.zeros(frames * slots * pixels, device=device, dtype=torch.float32)
         image = torch.full((frames * slots * pixels, 3), -1., device=device, dtype=torch.float32) if rgb else None
         z_buffer = torch.zeros_like(coverage) if depth else None
+        if include_environment_winner:
+            environment_index = sorted(self.sources).index(self.environment_source_id)
+            environment_winner = torch.zeros(frames * pixels, dtype=torch.bool, device=device)
         if diagnostics:
             winners = torch.full((frames * pixels, 3), -1, dtype=torch.int64, device=device)
             nearest_depth = torch.zeros_like(coverage)
@@ -481,6 +507,11 @@ class Cache3D_Composite:
                 slot = 0 if slot_map is None else slot_map[metadata[rank, 0]].to(device)
                 destination = (frame * slots + slot) * pixels + (offset + covered) % pixels
                 coverage[destination] = 1
+                if include_environment_winner:
+                    owners = metadata[rank]
+                    environment_winner[frame * pixels + (offset + covered) % pixels] = (
+                        (owners[:, 0] == environment_index) & (owners[:, 1] == 0)
+                    ).to(device)
                 if rgb:
                     image[destination] = colors[rank].to(device)
                 if depth:
@@ -497,6 +528,8 @@ class Cache3D_Composite:
             result['rgb'] = image.reshape(frames, slots, height, width, 3).permute(0, 1, 4, 2, 3)[None]
         if depth:
             result['depth'] = z_buffer.reshape(1, frames, slots, height, width)
+        if include_environment_winner:
+            result['environment_winner'] = environment_winner.reshape(frames, height, width)
         if diagnostics:
             result.update(source_ids=source_ids, winners=winners.reshape(1, frames, height, width, 3),
                           nearest_depth=nearest_depth.reshape(1, frames, 1, height, width))
@@ -513,12 +546,14 @@ class Cache3D_Composite:
                             rgb=include_rgb, depth=True, diagnostics=True)
 
     @torch.no_grad()
-    def render_conditioning(self, target_w2cs, target_intrinsics, start_frame_idx=0, *, include_depth=False):
+    def render_conditioning(self, target_w2cs, target_intrinsics, start_frame_idx=0, *, include_depth=False,
+                            include_environment_winner=False):
         """Render globally visible surfaces into stable source-ID ordered slots.
 
         RGB is [1,T,N,3,H,W], coverage [1,T,N,1,H,W], and optional camera-Z
         depth [1,T,N,H,W]. Empty or fully hidden geometry retains its slot;
         sources with no selection are omitted. Hole values are -1/0/0.
+        Optional environment_winner [T,H,W] identifies visible environment instance 0.
         """
         poses, intrinsics = self._target_cameras(target_w2cs, target_intrinsics, start_frame_idx)
         source_ids = self.conditioning_source_ids
@@ -526,7 +561,8 @@ class Cache3D_Composite:
         source_slots = tuple(selected_slots.get(name, -1) for name in sorted(self.sources))
         with torch.autocast(device_type=poses.device.type, enabled=False):
             return self._render_frames(poses, intrinsics, rgb=True, depth=include_depth,
-                                       diagnostics=False, source_slots=source_slots)
+                                       diagnostics=False, source_slots=source_slots,
+                                       include_environment_winner=include_environment_winner)
 
     @property
     def conditioning_source_ids(self):

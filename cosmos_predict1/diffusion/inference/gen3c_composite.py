@@ -24,6 +24,10 @@ def create_parser():
                         help='JSON object mapping source_id:instance_id to source-camera plane depth')
     parser.add_argument('--seed_occlusion_policy', choices=('reject', 'allow'), default='reject',
                         help='Reject uncertain depth overlaps, or explicitly allow and record them')
+    parser.add_argument('--sdamodal_checkpoint', type=Path, help='Enable amodal masking with this SDAmodal checkpoint')
+    parser.add_argument('--sdamodal_dift_model', default='stabilityai/stable-diffusion-2-1',
+                        help='DIFT model ID or local Diffusers model directory')
+    parser.add_argument('--sdamodal_seed', type=int, default=0, help='Independent SDAmodal prediction seed')
     parser.add_argument('--checkpoint_revision', help='Immutable checkpoint revision; otherwise hash model.pt')
     return parser
 
@@ -122,6 +126,12 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
     if is_writer and not settings['checkpoint_revision']:
         settings['checkpoint_revision'] = 'sha256:' + file_sha256(
             Path(args.checkpoint_dir) / 'Gen3C-Cosmos-7B' / 'model.pt')
+    predictor = None
+    if getattr(args, 'sdamodal_checkpoint', None) is not None:
+        from cosmos_predict1.diffusion.inference.sdamodal_predictor import SDAmodalPredictor
+
+        predictor = SDAmodalPredictor(args.sdamodal_checkpoint, device=device,
+                                      dift_model=args.sdamodal_dift_model, seed=args.sdamodal_seed)
     composite_pipeline = Gen3cCompositePipeline(pipeline)
     if is_writer:
         for source in scene.to_dict()['sources']:
@@ -138,6 +148,7 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
             seed_plane_depths=getattr(args, 'seed_plane_depths', None),
             seed_occlusion_policy=getattr(args, 'seed_occlusion_policy', 'reject'),
             seed_removal_mask=getattr(args, 'seed_removal_mask', None),
+            occlusion_predictor=predictor,
         )
         if output is None:
             log.critical('Guardrail blocked composite generation.')

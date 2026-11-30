@@ -8,7 +8,10 @@ import torch
 from cosmos_predict1.diffusion.inference.cache3d_composite import combine_visible_buffers
 from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec, build_composite_scene
 from cosmos_predict1.diffusion.inference.composite_review import save_manifest, save_render, source_manifest
-from cosmos_predict1.diffusion.inference.composite_review import save_seed_result
+from cosmos_predict1.diffusion.inference.composite_review import (
+    save_occlusion_object, save_occlusion_review, save_seed_result,
+)
+from cosmos_predict1.diffusion.inference.composite_occlusion import apply_missing_object_masks, predict_missing_masks
 from cosmos_predict1.diffusion.inference.composite_seed import build_image_space_seed
 
 
@@ -27,7 +30,7 @@ class Gen3cCompositePipeline:
     def generate(self, scene: SceneSpec, *, prompt, negative_prompt=None,
                  num_frames=None, device='cuda', review_dir,
                  generation_settings=None, prepared_composite=None, seed_plane_depths=None,
-                 seed_occlusion_policy='reject', seed_removal_mask=None):
+                 seed_occlusion_policy='reject', seed_removal_mask=None, occlusion_predictor=None):
         """Return normal pipeline output, or None if any chunk is guardrail-blocked.
 
         The first seed is always a complete image-space composite of source RGB.
@@ -59,7 +62,8 @@ class Gen3cCompositePipeline:
                      if prepared_composite is None else prepared_composite)
         source_ids = composite.conditioning_source_ids
         review_dir = Path(review_dir)
-        is_writer = not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0
+        distributed = torch.distributed.is_initialized()
+        is_writer = not distributed or torch.distributed.get_rank() == 0
         if is_writer:
             review_dir.mkdir(parents=True, exist_ok=True)
             scene.save(review_dir / 'scene.json')
@@ -85,6 +89,12 @@ class Gen3cCompositePipeline:
             if is_writer:
                 save_manifest(review_dir, manifest)
 
+        use_occlusion = occlusion_predictor is not None
+        if use_occlusion and is_writer:
+            manifest['occlusion'] = dict(
+                predictor=getattr(occlusion_predictor, 'metadata', {'name': type(occlusion_predictor).__name__}),
+                chunks=[],
+            )
         record()
         segments = []
         last_frame = None
@@ -98,13 +108,30 @@ class Gen3cCompositePipeline:
             record(seed_metadata=initial_seed.metadata, seed_coverage=initial_seed.metadata['completeness'])
             if is_writer:
                 save_seed_result(review_dir, initial_seed)
+            boundary = {}
+            environment_slot = (source_ids.index(composite.environment_source_id)
+                                if composite.environment_source_id in source_ids else None)
+            render_options = {'include_environment_winner': True} if use_occlusion else {}
             for start in range(0, num_frames - 1, chunk_size - 1):
                 end = start + chunk_size
                 rendered = composite.render_conditioning(poses[:, start:end], intrinsics[:, start:end],
-                                                          start_frame_idx=start, include_depth=is_writer)
+                                                          start_frame_idx=start, include_depth=is_writer,
+                                                          **render_options)
                 rgb, coverage = rendered['rgb'], rendered['coverage']
                 if is_writer:
                     save_render(review_dir, start, rendered)
+                if use_occlusion:
+                    missing, boundary = self._predict_missing(
+                        composite, poses[:, start:end], intrinsics[:, start:end], start, occlusion_predictor,
+                        boundary, review_dir / f'occlusion_objects_{start:06d}', is_writer, distributed,
+                    )
+                    cleared = apply_missing_object_masks(rendered, missing, environment_slot)
+                    if is_writer:
+                        save_occlusion_review(review_dir, start, rendered, missing, cleared)
+                        manifest['occlusion']['chunks'].append(dict(
+                            start=start, cleared_pixels=cleared.sum(dim=(1, 2)).tolist()))
+                        record()
+                    del missing, cleared
                 del rendered  # Release review depth before fusing RGB and coverage.
                 rgb, coverage = combine_visible_buffers(rgb, coverage)
                 if start == 0:
@@ -133,3 +160,30 @@ class Gen3cCompositePipeline:
         video = segments[0] if len(segments) == 1 else np.concatenate(segments, axis=0)
         record(status='generated', final_prompt=final_prompt)
         return video, final_prompt
+
+    @staticmethod
+    def _predict_missing(composite, poses, intrinsics, start, predictor, boundary, review_dir,
+                         is_writer, distributed):
+        error = None
+        if is_writer:
+            try:
+                review_dir.mkdir(exist_ok=True)
+                missing, boundary = predict_missing_masks(
+                    composite, poses, intrinsics, start, predictor, boundary,
+                    lambda *args: save_occlusion_object(review_dir, *args),
+                )
+            except Exception as exc:
+                error = exc
+        else:
+            missing = torch.empty((poses.shape[1], *composite.image_size), dtype=torch.bool, device=poses.device)
+
+        if distributed:
+            success = torch.tensor(error is None, dtype=torch.uint8, device=poses.device)
+            torch.distributed.broadcast(success, src=0)
+            if not success.item() and error is None:
+                raise RuntimeError("Amodal prediction failed on rank 0")
+            if success.item():
+                torch.distributed.broadcast(missing, src=0)
+        if error is not None:
+            raise error
+        return missing, boundary

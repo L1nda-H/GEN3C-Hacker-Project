@@ -1,5 +1,6 @@
 """Writer-rank review artifacts, separate from composite generation."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -59,3 +60,18 @@ def save_seed_result(directory, result):
         if name in result.diagnostics:
             cv2.imwrite(str(directory / f'seed_{name}.png'),
                         result.diagnostics[name].astype(np.uint8) * 255)
+
+
+def save_occlusion_object(directory, frame, source_id, instance_id, observed, silhouette, missing):
+    """Save an individual object prediction in target-frame coordinates."""
+    source_key = hashlib.sha256(source_id.encode()).hexdigest()
+    np.savez_compressed(directory / f'{frame:06d}_{source_key}_{instance_id}.npz',
+                        source_id=source_id, instance_id=instance_id, observed=observed.cpu().numpy(), silhouette=silhouette.cpu().numpy(),
+                        missing=missing.cpu().numpy())
+
+
+def save_occlusion_review(directory, start, rendered, missing, cleared):
+    """Save post-suppression conditioning beside the original render."""
+    np.savez_compressed(directory / f'occlusion_{start:06d}.npz',
+                        **{name: value.cpu().numpy() for name, value in rendered.items()},
+                        missing=missing.cpu().numpy(), cleared=cleared.cpu().numpy())
