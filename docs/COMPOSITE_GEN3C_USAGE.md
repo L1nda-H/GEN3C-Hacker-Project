@@ -123,7 +123,7 @@ silently discarding sources or changing model capacity. Model weights and APIs
 are unchanged. This is the current code's latent concatenation strategy, not
 the paper's feature max pooling.
 
-`render_cache()` and `render_diagnostics()` return combined scene renders;
+`render_diagnostics()` returns a combined scene render with optional RGB.
 `render_conditioning()` routes the same joint winners into separate source
 buffers. Geometric preview joint images are recombined from visible buffers without
 another projection; holes in those diagnostic images remain -1. The initial

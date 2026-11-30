@@ -159,8 +159,10 @@ class RenderingTests(unittest.TestCase):
 
     def render(self, cache, target=None):
         target = cameras() if target is None else target
-        rgb, coverage = cache.render_cache(*target)
-        depth, depth_coverage = cache.render_cache(*target, render_depth=True)
+        color_result = cache._render(*target, 0, rgb=True, depth=False)
+        depth_result = cache._render(*target, 0, rgb=False, depth=True)
+        rgb, coverage = color_result['rgb'], color_result['coverage']
+        depth, depth_coverage = depth_result['depth'], depth_result['coverage']
         torch.testing.assert_close(coverage, depth_coverage, rtol=0, atol=0)
         self.assertEqual(rgb.dtype, torch.float32)
         self.assertEqual(depth.dtype, torch.float32)
@@ -250,7 +252,7 @@ class RenderingTests(unittest.TestCase):
         self.assertFalse(coverage.any())
         self.assertTrue((scene.render_diagnostics(*cameras())['winners'] == -1).all())
         with self.assertRaisesRegex(ValueError, 'environment'):
-            Cache3D_Composite(image_size=(3, 4)).render_cache(*cameras())
+            Cache3D_Composite(image_size=(3, 4)).render_conditioning(*cameras())
 
     def test_placement_unequal_source_sizes_and_excluded_objects(self):
         env = source('room', [[0, 0, 4], [4, 0, 4], [8, 0, 4]], size=(1, 3))
@@ -279,7 +281,8 @@ class RenderingTests(unittest.TestCase):
             rendered = self.render(scene, target)
             for expected, actual in zip(baseline, rendered):
                 torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-            rgb, mask = scene.render_cache(*target, start_frame_idx=123)
+            rendered = scene._render(*target, 123, rgb=True, depth=False)
+            rgb, mask = rendered['rgb'], rendered['coverage']
             torch.testing.assert_close(rgb, baseline[0], rtol=0, atol=0)
             torch.testing.assert_close(mask, baseline[1], rtol=0, atol=0)
         torch.testing.assert_close(baseline[0][:, 0], baseline[0][:, 4])
@@ -329,21 +332,21 @@ class RenderingTests(unittest.TestCase):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 Cache3D_Composite(**options)
         with self.assertRaisesRegex(ValueError, 'image_size'):
-            Cache3D_Composite().render_cache(*cameras())
+            Cache3D_Composite().render_conditioning(*cameras())
         scene = composite(source('room', [[0, 0, 1]]))
         for offset in [-1, True, .5]:
             with self.assertRaises(ValueError):
-                scene.render_cache(*cameras(), start_frame_idx=offset)
+                scene.render_conditioning(*cameras(), start_frame_idx=offset)
         for target in [cameras(0), (torch.eye(4).repeat(2, 1, 1, 1), torch.eye(3).repeat(2, 1, 1, 1)),
                        (torch.eye(4), torch.eye(3))]:
             with self.assertRaises(ValueError):
-                scene.render_cache(*target)
+                scene.render_conditioning(*target)
         for field, row, col, value in [(0, 3, 0, 1), (0, 0, 0, -1), (0, 0, 0, 2),
                                        (1, 0, 0, 0), (1, 2, 0, 1), (1, 0, 0, float('nan'))]:
             target = cameras()
             target[field][0, 0, row, col] = value
             with self.subTest(field=field, row=row, value=value), self.assertRaises(ValueError):
-                scene.render_cache(*target)
+                scene.render_conditioning(*target)
 
     def test_rgb_range_conversion_and_children_unchanged(self):
         env = source('room', [[0, 0, 1]], colors=[[0, .5, 1]])
@@ -397,12 +400,13 @@ class RenderingTests(unittest.TestCase):
                 return result
 
         with MemoryOperations():
-            _, coverage = scene.render_cache(*target)
+            coverage = scene._render(*target, 0, rgb=True, depth=False)['coverage']
         self.assertEqual(coverage.sum(), 9)
         self.assertNotIn((torch.ops.aten.zeros_like.default, (18,), torch.float32), allocations)
         allocations.clear()
         with MemoryOperations():
-            depth, depth_coverage = scene.render_cache(*target, render_depth=True)
+            rendered = scene._render(*target, 0, rgb=False, depth=True)
+            depth, depth_coverage = rendered['depth'], rendered['coverage']
         self.assertNotIn((torch.ops.aten.full.default, (18, 3), torch.float32), allocations)
         self.assertEqual(depth.sum(), 9)
         torch.testing.assert_close(coverage, depth_coverage, rtol=0, atol=0)
@@ -429,9 +433,9 @@ class RenderingTests(unittest.TestCase):
                 actual = scene.render_conditioning(*cameras(3), start_frame_idx=start, include_depth=True)
                 for name in baseline:
                     torch.testing.assert_close(actual[name], baseline[name], rtol=0, atol=0)
-            scene.render_cache(*cameras())
+            scene._render(*cameras(), 0, rgb=True, depth=False)
             joint = scene._joint_table
-            scene.render_cache(*cameras(), render_depth=True)
+            scene._render(*cameras(), 0, rgb=False, depth=True)
             self.assertIs(scene._joint_table, joint)
             self.assertEqual(gather.call_count, 2)  # Once for each source.
             for name, table in tables.items():
@@ -468,7 +472,7 @@ class RenderingTests(unittest.TestCase):
         torch.testing.assert_close(refreshed['rgb'][0, 0, 0, :, 0, 1], torch.full((3,), -.5))
         props.geometry_revision += 1
         with self.assertRaisesRegex(ValueError, 'attachment'):
-            scene.render_cache(*cameras())
+            scene._render(*cameras(), 0, rgb=True, depth=False)
 
     def test_cached_tables_preserve_merge_conflicts(self):
         props = source('props', [[0, 0, 1], [1, 0, 1]], ids=[1, 2])
@@ -488,7 +492,8 @@ class RenderingTests(unittest.TestCase):
 
     def test_depth_table_upgrades_and_new_source_reindexes_diagnostics(self):
         scene = composite(source('room', [[0, 0, 2]]))
-        depth, coverage = scene.render_cache(*cameras(), render_depth=True)
+        rendered = scene._render(*cameras(), 0, rgb=False, depth=True)
+        depth, coverage = rendered['depth'], rendered['coverage']
         self.assertIsNone(scene._sample_tables['room'].colors)
         self.assertIsNone(scene._sample_tables['room'].metadata)
         details = scene.render_diagnostics(*cameras(), include_rgb=True)

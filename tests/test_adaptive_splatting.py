@@ -154,7 +154,7 @@ class AdaptiveSplattingTests(unittest.TestCase):
     def test_support_invalidation_and_linear_placement(self):
         scene, intrinsic = scene_with_patch()
         target = (torch.eye(4).reshape(1, 1, 4, 4), intrinsic[None, None])
-        scene.render_cache(*target)
+        scene.render_conditioning(*target)
         table = scene._sample_tables['prop']
         scene.render_conditioning(*target)
         torch.testing.assert_close(scene._sample_tables['prop'].tangents, table.tangents)
@@ -162,12 +162,12 @@ class AdaptiveSplattingTests(unittest.TestCase):
         transform[:3, :3] *= 2
         transform[:3, 3] = torch.tensor([1., 2., -2.])
         scene.set_transform('prop', transform)
-        scene.render_cache(*target)
+        scene.render_conditioning(*target)
         torch.testing.assert_close(scene._sample_tables['prop'].tangents, table.tangents * 2)
         # Replacing labels invalidates cached support; no cross-label differences survive.
         scene.sources['prop'].input_labels = scene.sources['prop'].input_labels.clone()
         scene.sources['prop'].input_labels[..., 1:3, 1:3] = -1
-        scene.render_cache(*target)
+        scene.render_conditioning(*target)
         self.assertEqual(len(scene._sample_tables['prop'].tangents), 12)
         scene.sources['prop'].input_points[..., 0] *= 1.1
         scene.refresh_source('prop')
@@ -227,7 +227,7 @@ class AdaptiveSplattingTests(unittest.TestCase):
         scene = Cache3D_Composite(image_size=(2, 2))
         scene.add_source('room', source('room', [[0, 0, 1]]), is_environment=True)
         with self.assertRaisesRegex(ValueError, 'requires source_w2c'):
-            scene.render_cache(torch.eye(4).reshape(1, 1, 4, 4), torch.eye(3).reshape(1, 1, 3, 3))
+            scene.render_conditioning(torch.eye(4).reshape(1, 1, 4, 4), torch.eye(3).reshape(1, 1, 3, 3))
 
     @unittest.skipUnless(torch.cuda.is_available(), 'CUDA unavailable')
     def test_cuda_adaptive_matches_cpu(self):

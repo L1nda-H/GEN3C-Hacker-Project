@@ -502,18 +502,6 @@ class Cache3D_Composite:
                           nearest_depth=nearest_depth.reshape(1, frames, 1, height, width))
         return result
 
-    def render_cache(self, target_w2cs, target_intrinsics, render_depth=False, start_frame_idx=0):
-        """Render float32 RGB/depth and binary coverage on the camera device.
-
-        RGB [1,T,1,3,H,W] uses [-1,1], depth [1,T,1,H,W] is camera-Z,
-        coverage [1,T,1,1,H,W] is shared by both. Hole values are -1/0/0.
-        Static sources repeat at any nonnegative start_frame_idx. Only the
-        requested RGB or depth buffer is allocated and populated.
-        """
-        result = self._render(target_w2cs, target_intrinsics, start_frame_idx,
-                              rgb=not render_depth, depth=render_depth)
-        return result['depth' if render_depth else 'rgb'], result['coverage']
-
     def render_diagnostics(self, target_w2cs, target_intrinsics, start_frame_idx=0, *, include_rgb=False):
         """Return depth, coverage, nearest_depth, and categorical winner metadata.
 

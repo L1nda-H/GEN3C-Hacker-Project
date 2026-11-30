@@ -147,10 +147,9 @@ class CompositePipelineTests(unittest.TestCase):
         again = SceneSpec.load(self.root / 'roundtrip.json')
         original = build_composite_scene(self.scene)
         restored = build_composite_scene(again)
-        a = original.render_cache(*self.scene.cameras())
-        b = restored.render_cache(*again.cameras())
-        for first, second in zip(a, b):
-            torch.testing.assert_close(first, second, rtol=0, atol=0)
+        a = original.render_conditioning(*self.scene.cameras())
+        b = restored.render_conditioning(*again.cameras())
+        torch.testing.assert_close(a, b, rtol=0, atol=0)
         self.assertEqual(restored.sources['room'].observation_keys, (self.key,))
         self.assertEqual(restored.selections, {'room': {0}, 'objects': {1}})
 
@@ -229,8 +228,7 @@ class CompositePipelineTests(unittest.TestCase):
         self.diffusion.generate = diffuse  # Avoid mocks retaining input tensors.
         with patch('cosmos_predict1.diffusion.inference.gen3c_composite_pipeline.build_composite_scene',
                    return_value=composite), patch.object(composite, 'render_conditioning', render_chunk), \
-                patch.object(composite, 'render_diagnostics', side_effect=AssertionError('Unused diagnostics')), \
-                patch.object(composite, 'render_cache', side_effect=AssertionError('Duplicate projection')):
+                patch.object(composite, '_render', side_effect=AssertionError('Unexpected joint projection')):
             self.generate()
         self.assertTrue(all(ref() is None for ref in references.values()))
 
@@ -527,7 +525,8 @@ class CompositePipelineTests(unittest.TestCase):
         with patch.dict(sys.modules, stubs):
             spec.loader.exec_module(module)
         fake = SimpleNamespace(frame_buffer_max=2, encode=Mock(side_effect=lambda value: value + 2))
-        rgb, coverage = build_composite_scene(self.scene).render_cache(*self.scene.cameras())
+        rendered = build_composite_scene(self.scene).render_diagnostics(*self.scene.cameras(), include_rgb=True)
+        rgb, coverage = rendered['rgb'], rendered['coverage']
         encoded = module.DiffusionGen3CModel.encode_warped_frames(fake, rgb, coverage, torch.float32)
         self.assertEqual(fake.encode.call_count, 2)
         self.assertEqual(encoded.shape, (1, 12, 5, self.h, self.w))

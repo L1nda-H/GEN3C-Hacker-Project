@@ -94,11 +94,14 @@ class RealCacheMVPTests(unittest.TestCase):
         cache = mvp.build_composite_scene(scene, device='cpu')
         poses, intrinsics = scene.cameras()
         root = self.root / 'recombined'
-        with patch.object(cache, 'render_cache', side_effect=AssertionError('Duplicate projection')), \
+        with patch.object(cache, '_render', side_effect=AssertionError('Duplicate projection')), \
                 redirect_stdout(io.StringIO()):
             mvp.export_previews(cache, poses, intrinsics, root)
         for frame in range(poses.shape[1]):
-            rgb, _ = cache.render_cache(poses[:, frame:frame + 1], intrinsics[:, frame:frame + 1])
+            reference = cache.render_diagnostics(
+                poses[:, frame:frame + 1], intrinsics[:, frame:frame + 1], include_rgb=True,
+            )
+            rgb = reference['rgb']
             np.testing.assert_array_equal(np.asarray(Image.open(root / f'joint_reference_{frame:06d}.png')),
                                           np.asarray(mvp.rgb_image(rgb[0, 0, 0])))
             if frame == 0:
