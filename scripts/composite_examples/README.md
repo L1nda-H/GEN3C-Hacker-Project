@@ -30,19 +30,18 @@ installation remain the setup steps in those guides.
 
 | Case | Composition | Placement in 320 × 240 preview |
 | --- | --- | --- |
-| `duck` | Duck from `batch_0000` in `batch_0001` | Box includes red feet; height 120 pixels (half the image); lowest selected pixels anchored to the measured water surface at (160, 204), with no foreground depth offset |
+| `duck` | Duck body from `batch_0000` in `batch_0001` | Feet excluded; body height 120 pixels (half the image); lowest body pixels anchored to the measured water surface at (160, 204), with no foreground depth offset |
 | `cat` | Cat from `batch_0002` in `batch_0007`, plus candle from `batch_0008` | Smaller cat on tabletop at man's anatomical right / image-left; base (115, 216), height 100; depth multiplier 0.95 puts it in front of the man and behind the monitor; handheld camera replaced with the lit candle and wax puddle |
 | `creature` | Creature from `batch_0008` in the bed of `batch_0002` | Select creature rather than candle; base (113, 178), height 145; segment and exclude the original cat |
 
 The half-height duck scales to approximately 352 pixels in the output. Imported
-objects default to textured planes at median source depth, prepared and recorded
-before labeling. This preserves the first-frame silhouette: raw sample depth
-relief can fold the duck's feet into its body and fragment the creature after
-placement. Destination RGB-D geometry stays intact for occlusion. These are
-static source caches with a forward and sideways dolly toward the scene center; source motion is not
-replayed and the planes do not reconstruct full object shape. Set
-`IMPORT_DEPTH_MODE=rgbd` during preparation to keep the imported source depth
-instead. SAM determines the silhouette, and depth
+objects retain their source RGB-D depth, including observed surface relief.
+These are static source caches with a forward and sideways dolly toward the
+scene center; source motion is not replayed. Prepare existing scenes again if
+their cached geometry was previously flattened to a plane. The cat demo also
+projects the replacement candle using its source RGB-D and shared depth visibility
+before baking it into the environment cache.
+SAM determines the silhouette, and depth
 determines occlusion. Check the previews for feet, ears, and monitor overlap.
 Removing the bed cat leaves uncovered geometry. The seed builder now fills its
 RGB background with CPU LaMa; source caches keep that geometry unknown. Set up
@@ -54,10 +53,14 @@ Set `SEED_OCCLUSION_POLICY=allow` only after reviewing the seed uncertainty mask
 when the inserted object overlaps synthesized background. The example runners
 pass this setting to generation; the default remains `reject`.
 
-The duck's bottom pivot is placed at the water's measured 3D position, so the
-contact follows the scene geometry through the dolly. Its base is slightly
-higher in the frame to leave room during forward motion. The prompt requests
-water contact and ripples; those appearance effects are synthesized by GEN3C.
+The duck is segmented as a yellow body without its red feet. Positive clicks
+select the body/head; negative clicks exclude the feet. A source-grid mask
+refinement excludes rows 178 and below and red transition pixels from row 170,
+retaining the beak. This avoids the depth discontinuity between body and feet.
+The upright body uses its own bottom pixels as the pivot, placed at the water's
+measured 3D position at (160, 204). The earlier 50-degree tilt is removed.
+The prompt requests a floating belly and water-contact ripples; those appearance
+effects are synthesized by GEN3C.
 
 The cat example also segments out the camera between the man's hands and
 inserts the candle from `batch_0008`, including its flame and melted wax puddle.
@@ -86,27 +89,26 @@ CANDLE_BOX='163 94 240 218' CAMERA_REMOVE_BOX='139 164 186 226' \
 Both use XYXY coordinates in the 320 × 240 source previews. Positive candle
 points inside `run_cat.py` help SAM include the flame and wide wax base.
 
-The camera moves forward and to the right while aiming at a fixed point near
-scene center. Translation produces depth parallax: nearby surfaces shift more
-than distant ones. Both CPU previews and the 121-frame diffusion trajectory
-use the same path, starting at the original input view.
+Each demo reads its own numeric camera trajectory:
+[`creature.json`](trajectories/creature.json), [`duck.json`](trajectories/duck.json),
+or [`cat.json`](trajectories/cat.json). These contain fixed absolute poses for
+each demo. Camera movement is independent of scene geometry;
+changing placement does not retarget or rescale the trajectory.
 
-Defaults are `CAMERA_DOLLY_FORWARD=0.15` (15% of nearby selected geometry depth)
-and `CAMERA_DOLLY_SIDEWAYS=0.20` (20% of view width at that depth). Travel adapts
-to each scene's depth and focal length. For a stronger move:
+The duck path gradually lowers the camera by 2.5 cache world units and adjusts
+its aim to keep the duck in frame, providing a lower view of the waterline. It retains
+the original first camera. This movement is stored directly as numeric poses.
 
-```bash
-CAMERA_DOLLY_FORWARD=0.25 CAMERA_DOLLY_SIDEWAYS=0.30 \
-  python scripts/composite_examples/run_duck.py
-```
+The creature path arcs 65° to the left around the fixed world-space pivot
+(-0.20, 0.0, 1.35), exposing the missing backside of its cache while keeping
+the creature in frame. It preserves the original first camera and eases into
+and out of the orbit. This movement is also stored directly as numeric poses.
 
-Set `CAMERA_DOLLY_SIDEWAYS=0` for a straight dolly into the center, or use a
-negative value to move left. Set both values to zero for a stationary camera.
-Forward accepts 0 to 0.5; sideways accepts -0.5 to 0.5. Larger moves expose
-unseen background, can crop subjects, and reveal the flat shape of imported
-planar objects. Rerun preparation to update an existing scene; `--generate-only`
-uses its saved path. The former `CAMERA_PAN_FRACTION` setting is no longer used.
-`inputs/camera_path.json` records the dolly settings.
+Pass a different poses-only file with `--camera-path my_camera.json`. Preparation
+saves that JSON as `inputs/camera_path.json` and samples it for both the 24-frame
+preview and 121-frame generation scene. `--generate-only` uses saved scene matrices;
+adding `--camera-path` writes an override scene for that generation.
+`CAMERA_DOLLY_FORWARD` and `CAMERA_DOLLY_SIDEWAYS` are no longer read.
 
 For CPU preparation and later GPU generation in the same output directory:
 
@@ -146,3 +148,68 @@ Outputs under the chosen directory:
 The default output directory has a timestamp. An explicit `--output-dir` reuses
 that directory and can overwrite outputs for the selected cases. The script
 stops on errors; use the same example script with `--generate-only` to retry it.
+
+## Camera trajectory input
+
+The **only** trajectory format is a JSON object with `version` and `poses`.
+Each pose has `time` and a numeric 4×4 OpenCV world-to-camera matrix `w2c`.
+For example, save this as `my_camera.json`:
+
+```json
+{
+  "version": 1,
+  "poses": [
+    {
+      "time": 0,
+      "w2c": [
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [0, 0, 1, 0],
+        [0, 0, 0, 1]
+      ]
+    },
+    {
+      "time": 1,
+      "w2c": [
+        [1, 0, 0, -0.2],
+        [0, 1, 0, 0],
+        [0, 0, 1, -0.1],
+        [0, 0, 0, 1]
+      ]
+    }
+  ]
+}
+```
+
+This moves the camera 0.2 world units right and 0.1 forward, keeping its
+orientation unchanged. Run it with:
+
+```bash
+.venv/bin/python scripts/composite_examples/run_creature.py --prepare-only \
+  --camera-path my_camera.json --output-dir outputs/creature_custom_camera
+```
+
+- `time` is a fraction of the shot: 0 is the start and 1 the end. Multiple poses
+  must have strictly increasing times spanning both endpoints. A single pose at
+  time 0 produces a stationary camera.
+- `w2c` maps a world point into camera coordinates: `p_camera = R @ p_world + t`.
+  Its upper-left 3×3 block is rotation; the last column contains translation.
+  Camera axes are right, down, forward. For a camera center `C`, translation is
+  `t = -R @ C`. The bottom row must be `[0,0,0,1]`.
+- Distances are absolute cache world units, not necessarily meters. No units,
+  object targets, scene-relative scaling or look-at behavior are inferred.
+- Between poses, camera centers interpolate linearly and rotations use
+  shortest-arc quaternion SLERP. Add intermediate poses to define curves,
+  acceleration, pauses, or rotations longer than 180 degrees.
+- Authored matrices are retained exactly (at float32 precision) at matching sample
+  times. The bundled files have 121 numeric poses; editing or replacing them
+  changes that demo's trajectory without adding Python functions.
+- Intrinsics remain in the scene and scale for output resolution. These JSONs
+  specify extrinsics only.
+- The sampler permits any first pose. GEN3C generation still requires the first
+  camera to match the environment seed camera; these demos start at identity.
+
+Extra fields are rejected, including `target`, `position`, `orientation`,
+`kind`, `preserve_initial`, and per-pose `easing`. Older movement-specification
+JSONs must be replaced with numeric poses. Existing `scene.json` camera matrices
+can still be consumed directly by the renderer and generation pipeline.

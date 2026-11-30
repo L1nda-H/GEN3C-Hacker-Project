@@ -42,9 +42,8 @@ def parse_args():
     mode.add_argument('--generate-only', action='store_true', help='Generate from an already prepared scene')
     parser.add_argument('--output-dir', type=Path, default=os.environ.get('OUTPUT_DIR'),
                         help='Output directory; defaults to a new timestamped directory')
+    parser.add_argument('--camera-path', type=Path, help='Timed w2c poses JSON; defaults to trajectories/creature.json')
     args = parser.parse_args()
-    args.forward = float(os.environ.get('CAMERA_DOLLY_FORWARD', '0.15'))
-    args.sideways = float(os.environ.get('CAMERA_DOLLY_SIDEWAYS', '0.20'))
     return args
 
 
@@ -75,9 +74,9 @@ PROMPT = 'A small furry fantasy creature with large pointed ears sitting on the 
 def prepare(args, root):
     import torch
     from scripts import evaluate_real_cache_mvp as mvp
-    from scripts.composite_examples.camera_path import dolly_path
+    from scripts.composite_examples.camera_path import camera_path, load_camera_path
 
-    forward, sideways = args.forward, args.sideways
+    settings = load_camera_path(args.camera_path or Path(__file__).with_name('trajectories') / f'{EXAMPLE}.json')
     arguments = [
         '--environment-batch', 'batch_0002', '--object-batch', 'batch_0008',
         '--box', '7', '0', '215', '215',
@@ -88,29 +87,29 @@ def prepare(args, root):
     arguments += ['--trajectory', 'lateral', '--camera-travel', '0', '--output-dir', str(root / 'inputs')]
     export_previews = mvp.export_previews
 
-    def export_dolly(cache, poses, intrinsics, root):
+    def export_camera_path(cache, poses, intrinsics, root):
         scene = mvp.SceneSpec.load(root / 'scene.json')
-        poses = dolly_path(scene, poses.shape[1], forward, sideways)
+        poses = camera_path(poses.shape[1], settings)
         scene.target_w2cs = poses
         scene.save(root / 'scene.json')
         (root / 'camera_path.json').write_text(json.dumps(
-            dict(kind='dolly', forward=forward, sideways=sideways), indent=2) + '\n')
-        print(f'Camera dolly: forward={forward:g}, sideways={sideways:g}')
+            settings, indent=2) + '\n')
+        print(f'Camera path: {len(settings["poses"])} numeric poses')
         export_previews(cache, poses, intrinsics, root)
 
-    mvp.export_previews = export_dolly
+    mvp.export_previews = export_camera_path
     mvp.main(arguments)
 
     # Convert the same path to 121 cameras at output resolution.
     import torch
-    from scripts.composite_examples.camera_path import dolly_path
+    from scripts.composite_examples.camera_path import camera_path, load_camera_path
     from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec
 
     root = root / 'inputs'
     scene = SceneSpec.load(root / 'scene.json')
     poses, intrinsics = scene.cameras()
     settings = json.loads((root / 'camera_path.json').read_text())
-    target = dolly_path(scene, 121, settings['forward'], settings['sideways'])
+    target = camera_path(121, settings)
     h, w = scene.image_size
     k = intrinsics[:, :1].repeat(1, 121, 1, 1)
     for row, ratio in ((0, 1280 / w), (1, 704 / h)):
@@ -122,12 +121,19 @@ def prepare(args, root):
     scene.save(root / 'scene_121.json')
     print(f'Saved {root / "scene_121.json"}')
 
-def generate(root):
+def generate(root, trajectory=None):
     scene_path = root / 'inputs/scene_121.json'
     if not scene_path.is_file():
         raise FileNotFoundError(f'Missing {scene_path}; prepare this example first')
+    if trajectory is not None:
+        from scripts.composite_examples.camera_path import camera_path, load_camera_path
+        from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec
+        scene = SceneSpec.load(scene_path)
+        scene.target_w2cs = camera_path(121, load_camera_path(trajectory))
+        scene_path = root / 'inputs/scene_121_camera_override.json'
+        scene.save(scene_path)
     prompt = PROMPT
-    prompt += ' The camera dollies forward and sideways toward the scene center, with visible depth parallax, following the supplied camera trajectory.'
+    prompt += ' The camera follows the supplied camera trajectory with visible depth parallax.'
     command = [
         sys.executable, '-m', 'cosmos_predict1.diffusion.inference.gen3c_composite',
         '--scene_spec', str(scene_path),
@@ -171,7 +177,7 @@ def main():
         with log_output(root / 'prepare.log'):
             prepare(args, root)
     if not args.prepare_only:
-        generate(root)
+        generate(root, args.camera_path if args.generate_only else None)
     print(f'Completed {EXAMPLE}. Outputs: {output_dir}')
 
 
