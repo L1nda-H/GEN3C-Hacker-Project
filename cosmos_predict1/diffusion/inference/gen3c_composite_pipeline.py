@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from cosmos_predict1.diffusion.inference.cache3d_composite import combine_visible_buffers
 from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec, build_composite_scene
 from cosmos_predict1.diffusion.inference.composite_review import save_manifest, save_render, source_manifest
 from cosmos_predict1.diffusion.inference.composite_review import save_seed_result
@@ -31,7 +32,7 @@ class Gen3cCompositePipeline:
 
         The first seed is always a complete image-space composite of source RGB.
         Its camera must match the environment source camera and covered field of view.
-        Only warp conditioning has an accompanying spatial coverage mask.
+        Warp conditioning fuses all visible sources into one RGB video and coverage mask.
         Later chunks use the preceding generated frame and overlap by one frame.
         prepared_composite may supply a validated snapshot of this scene for a
         batch of prompts. Source artifacts must remain unchanged during the batch.
@@ -45,8 +46,6 @@ class Gen3cCompositePipeline:
             raise ValueError("GEN3C chunk size must be an integer greater than one")
         if getattr(pipeline, 'num_video_frames', chunk_size) != chunk_size:
             raise ValueError("Diffusion num_video_frames must match the model chunk size")
-        # The existing encoder handles each RGB/mask buffer independently and
-        # concatenates latents, padding unused checkpoint slots with zeros.
         if type(pipeline.model.frame_buffer_max) is not int or pipeline.model.frame_buffer_max < 1:
             raise ValueError("GEN3C must accept at least one conditioning buffer")
         if (pipeline.height, pipeline.width) != tuple(scene.image_size):
@@ -58,10 +57,7 @@ class Gen3cCompositePipeline:
             raise ValueError("Trajectory length must cover complete chunks with one-frame overlap")
         composite = (build_composite_scene(scene, device=device)
                      if prepared_composite is None else prepared_composite)
-        buffer_source_ids = composite.conditioning_source_ids
-        if len(buffer_source_ids) > pipeline.model.frame_buffer_max:
-            raise ValueError(f"Scene requires {len(buffer_source_ids)} conditioning buffers, but checkpoint "
-                             f"supports {pipeline.model.frame_buffer_max}; use a compatible checkpoint")
+        source_ids = composite.conditioning_source_ids
         review_dir = Path(review_dir)
         is_writer = not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0
         if is_writer:
@@ -78,8 +74,8 @@ class Gen3cCompositePipeline:
                         chunk_size=chunk_size, frame_buffer_max=pipeline.model.frame_buffer_max,
                         generated_cache_updates=False, seed_hole_fill=None,
                         seed_strategy='image_space',
-                        conditioning_source_ids=buffer_source_ids,
-                        conditioning_strategy='per_source_latent_concat',
+                        conditioning_source_ids=source_ids,
+                        conditioning_strategy='fused_rgb_coverage',
                         conditioning_visibility='joint_nearest_surface',
                         depth_tolerance=composite.depth_tolerance,
                         renderer=composite.render_settings)
@@ -109,10 +105,10 @@ class Gen3cCompositePipeline:
                 rgb, coverage = rendered['rgb'], rendered['coverage']
                 if is_writer:
                     save_render(review_dir, start, rendered)
-                del rendered  # Release review depth before diffusion.
+                del rendered  # Release review depth before fusing RGB and coverage.
+                rgb, coverage = combine_visible_buffers(rgb, coverage)
                 if start == 0:
-                    # Warp coverage is diagnostic only; it never selects or fills seed RGB.
-                    record(initial_warp_coverage=float(coverage[:, :1].bool().any(dim=2).float().mean()))
+                    record(initial_warp_coverage=float(coverage[:, :1].float().mean()))
                     seed = initial_seed.rgb.to(device=device).clone()
                     del initial_seed
                 else:

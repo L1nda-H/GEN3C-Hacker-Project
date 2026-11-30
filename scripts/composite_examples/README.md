@@ -38,17 +38,12 @@ The half-height duck scales to approximately 352 pixels in the output. Imported
 objects retain their source RGB-D depth, including observed surface relief.
 These are static source caches with a forward and sideways dolly toward the
 scene center; source motion is not replayed. Prepare existing scenes again if
-their cached geometry was previously flattened to a plane. The cat demo also
-projects the replacement candle using its source RGB-D and shared depth visibility
-before baking it into the environment cache.
+their cached geometry was previously flattened to a plane.
 SAM determines the silhouette, and depth
 determines occlusion. Check the previews for feet, ears, and monitor overlap.
 Removing the bed cat leaves uncovered geometry. The seed builder now fills its
 RGB background with CPU LaMa; source caches keep that geometry unknown. Set up
 the TorchScript checkpoint using [LaMa setup](../../docs/LAMA_SEED_SETUP.md),
-with no new packages. The camera-removal cat preparation saves a source-grid
-`seed_removal_mask.png` for holes whose original IDs were discarded; rerun
-preparation if an older result lacks this mask. Generation forwards it automatically.
 Set `SEED_OCCLUSION_POLICY=allow` only after reviewing the seed uncertainty mask
 when the inserted object overlaps synthesized background. The example runners
 pass this setting to generation; the default remains `reject`.
@@ -70,18 +65,10 @@ the removed camera. This smaller, lower placement moves it slightly toward the
 man in depth. Retained foreground geometry, including hands,
 occludes it according to depth. Uncovered camera pixels remain holes for GEN3C
 to complete. Segmentation and natural finger contact require visual review.
-
-To fit GEN3C's two conditioning slots, candle RGB and planar depth are projected
-into a new environment RGB-D source before cache construction; the cat uses
-the other buffer. Original environment/camera labels and original candle source
-and labels remain saved in `inputs/`. Inspect `candle_original_labels.png`,
-`environment_labels.png` (camera removal), `environment_with_candle.png`, and
-`camera_replacement.json`, along with the usual composite previews. This step
-runs directly inside `run_cat.py`; no separate replacement script is needed.
 The boxes are defined near the top of that script and can also be overridden:
 
 ```bash
-CANDLE_BOX='163 94 240 218' CAMERA_REMOVE_BOX='139 164 186 226' \
+CANDLE_BOX='163 94 240 218' CAMERA_REMOVE_BOX='139 164 186 226' SEED_OCCLUSION_POLICY=allow \
   python scripts/composite_examples/run_cat.py
 ```
 

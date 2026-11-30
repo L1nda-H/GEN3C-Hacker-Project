@@ -75,13 +75,12 @@ class CompositePipelineTests(unittest.TestCase):
                 buffers['depth'][..., 0, -1] = 0
             return buffers
 
-        expected = cracked(*self.scene.cameras(), include_depth=True)
         with patch.object(composite, 'render_conditioning', side_effect=cracked):
             self.generate(prepared_composite=composite)
         first, second = [call.kwargs for call in self.diffusion.generate.call_args_list]
-        torch.testing.assert_close(first['rendered_warp_images'], expected['rgb'][:, :3])
-        torch.testing.assert_close(first['rendered_warp_masks'], expected['coverage'][:, :3])
-        torch.testing.assert_close(first['rendered_warp_images'][0, 0, :, :, 0, -1], torch.full((2, 3), -1.))
+        torch.testing.assert_close(first['rendered_warp_images'][0, :, 0, :, 0, -1], torch.full((3, 3), -1.))
+        torch.testing.assert_close(first['rendered_warp_masks'][0, :, 0, 0, 0, -1], torch.zeros(3))
+        self.assertTrue((first['rendered_warp_masks'][..., :-1] == 1).all())
         torch.testing.assert_close(first['image_path'][0, :, 0, 0, -1], torch.tensor([-1., -1., 1.]))
         torch.testing.assert_close(second['image_path'], torch.full((1, 3, 1, self.h, self.w), 64 / 127.5 - 1))
         manifest = json.loads((self.review / 'generation.json').read_text())
@@ -169,17 +168,13 @@ class CompositePipelineTests(unittest.TestCase):
         np.testing.assert_array_equal(video[3:], self.segments[1][1:])
         self.assertEqual(prompt, 'final prompt')
         first, second = [call.kwargs for call in self.diffusion.generate.call_args_list]
-        self.assertEqual(first['rendered_warp_images'].shape, (1, 3, 2, 3, self.h, self.w))
-        self.assertEqual(first['rendered_warp_masks'].shape, (1, 3, 2, 1, self.h, self.w))
-        self.assertEqual(first['rendered_warp_images'].dtype, torch.float32)
-        masks = first['rendered_warp_masks']
-        self.assertTrue((masks[:, :, 0, :, :, :3] == 1).all())
-        self.assertTrue((masks[:, :, 0, :, :, 3:] == 0).all())
-        self.assertTrue((masks[:, :, 1, :, :, :3] == 0).all())
-        self.assertTrue((masks[:, :, 1, :, :, 3:] == 1).all())
-        # Occluded environment RGB is cleared before encoding.
-        torch.testing.assert_close(first['rendered_warp_images'][0, :, 1, :, :, :3],
-                                   torch.full((3, 3, self.h, 3), -1.))
+        rgb = first['rendered_warp_images']
+        self.assertEqual(rgb.shape, (1, 3, 1, 3, self.h, self.w))
+        torch.testing.assert_close(first['rendered_warp_masks'], torch.ones(1, 3, 1, 1, self.h, self.w))
+        torch.testing.assert_close(rgb[0, :, 0, :, :, :3],
+                                   torch.tensor([1., -1., -1.])[None, :, None, None].expand(3, 3, self.h, 3))
+        torch.testing.assert_close(rgb[0, :, 0, :, :, 3:],
+                                   torch.tensor([-1., -1., 1.])[None, :, None, None].expand(3, 3, self.h, 3))
         self.assertEqual(first['image_path'].shape, (1, 3, 1, self.h, self.w))
         # Selected foreground is red; excluded green object never reaches the seed.
         torch.testing.assert_close(first['image_path'][0, :, 0, :, :3],
@@ -198,7 +193,7 @@ class CompositePipelineTests(unittest.TestCase):
         self.assertEqual(manifest['status'], 'generated')
         self.assertEqual(manifest['seed_coverage'], 1)
         self.assertEqual(manifest['conditioning_source_ids'], ['objects', 'room'])
-        self.assertEqual(manifest['conditioning_strategy'], 'per_source_latent_concat')
+        self.assertEqual(manifest['conditioning_strategy'], 'fused_rgb_coverage')
         self.assertEqual(manifest['conditioning_visibility'], 'joint_nearest_surface')
         self.assertEqual(manifest['depth_tolerance'], composite.depth_tolerance)
         np.testing.assert_array_equal(np.load(self.review / 'seed.npy'), first['image_path'])
@@ -206,7 +201,9 @@ class CompositePipelineTests(unittest.TestCase):
         self.assertTrue((self.review / 'seed.png').is_file())
         with np.load(self.review / 'render_000000.npz') as arrays:
             self.assertEqual(set(arrays.files), {'rgb', 'depth', 'coverage'})
-            np.testing.assert_array_equal(arrays['rgb'], first['rendered_warp_images'])
+            self.assertEqual(arrays['rgb'].shape[2], 2)
+            self.assertTrue((arrays['coverage'][:, :, 0, :, :, 3:] == 0).all())
+            self.assertTrue((arrays['coverage'][:, :, 1, :, :, :3] == 0).all())
 
     def test_review_depth_released_before_diffusion_and_conditioning_before_next_render(self):
         composite = build_composite_scene(self.scene)
@@ -222,7 +219,7 @@ class CompositePipelineTests(unittest.TestCase):
             return result
 
         def diffuse(**kwargs):
-            self.assertIsNone(references['depth']())
+            self.assertTrue(all(ref() is None for ref in references.values()))
             return next(generated), 'final prompt'
 
         self.diffusion.generate = diffuse  # Avoid mocks retaining input tensors.
@@ -244,7 +241,7 @@ class CompositePipelineTests(unittest.TestCase):
             self.generate()
         self.assertTrue(all(not call.kwargs['include_depth'] for call in render.call_args_list))
         self.assertFalse(self.review.exists())
-        expected = composite.render_conditioning(*self.scene.cameras(), include_depth=True)
+        expected = composite.render_diagnostics(*self.scene.cameras(), include_rgb=True)
         actual = self.diffusion.generate.call_args_list[0].kwargs
         torch.testing.assert_close(actual['rendered_warp_masks'], expected['coverage'][:, :3])
         torch.testing.assert_close(actual['rendered_warp_images'], expected['rgb'][:, :3])
@@ -369,7 +366,7 @@ class CompositePipelineTests(unittest.TestCase):
     def test_adaptive_renderer_defaults_reach_conditioning_and_review_metadata(self):
         self.generate()
         first = self.diffusion.generate.call_args_list[0].kwargs
-        self.assertEqual(first['rendered_warp_images'].shape[2], 2)
+        self.assertEqual(first['rendered_warp_images'].shape[2], 1)
         from cosmos_predict1.diffusion.inference.composite_seed import build_image_space_seed
         poses, intrinsics = self.scene.cameras()
         expected = build_image_space_seed(self.scene, build_composite_scene(self.scene), poses[0, 0], intrinsics[0, 0])
@@ -378,12 +375,24 @@ class CompositePipelineTests(unittest.TestCase):
         self.assertEqual(manifest['renderer']['candidate_batch_size'], 262144)
         self.assertEqual(manifest['renderer']['support_depth_tolerance'], .05)
 
-    def test_buffer_capacity_rejected_before_rendering_or_diffusion(self):
-        self.diffusion.model.frame_buffer_max = 1
-        with self.assertRaisesRegex(ValueError, 'requires 2 conditioning buffers'):
-            self.generate()
-        self.diffusion.generate.assert_not_called()
-        self.assertFalse(self.review.exists())
+    def test_three_sources_fit_in_one_diffusion_buffer(self):
+        green = self.prepared['objects']
+        obs = green.observations[self.key]
+        mask = torch.zeros_like(obs.depth, dtype=torch.bool)
+        mask[:, 3:5] = True
+        labeled = label_source(SegmentedSource(green, {self.key: _segmented_observation(
+            self.key, obs, [InstanceProposal(mask, None, 1)], None)}), source_id='green')
+        save_labeled_source(self.root / 'green_labels', labeled)
+        source = replace(self.scene.sources[1], source_id='green', labels_path=self.root / 'green_labels')
+        scene = replace(self.scene, sources=[*self.scene.sources, source])
+
+        self.generate(scene)
+
+        first = self.diffusion.generate.call_args_list[0].kwargs
+        self.assertEqual(first['rendered_warp_images'].shape[2], 1)
+        torch.testing.assert_close(first['rendered_warp_masks'], torch.ones(1, 3, 1, 1, self.h, self.w))
+        expected = torch.tensor([[1., -1., -1.]] * 3 + [[-1., 1., -1.]] * 2 + [[-1., -1., 1.]])
+        torch.testing.assert_close(first['rendered_warp_images'][0, 0, 0], expected.T[:, None].expand(-1, self.h, -1))
 
     def test_invalid_artifacts_and_unknown_selections(self):
         scene = deepcopy(self.scene)

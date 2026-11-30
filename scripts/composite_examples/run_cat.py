@@ -71,20 +71,7 @@ EXAMPLE = 'cat'
 PROMPT = 'An orange cat sitting on the tabletop behind the monitor next to the man. The man cups a lit red candle with a melted wax puddle at the base between his hands. The cat is batting at the tip of the candle flame. They are sitting in a video recording studio.'
 
 
-def render_inserted_rgbd(scene, source_id):
-    """Project an inserted source with shared RGB-D visibility at the first camera."""
-    from cosmos_predict1.diffusion.inference.composite_scene import build_composite_scene
-
-    cache = build_composite_scene(scene, device='cpu')
-    poses, intrinsics = scene.cameras(device='cpu')
-    rendered = cache.render_diagnostics(poses[:, :1], intrinsics[:, :1], include_rgb=True)
-    source_index = rendered['source_ids'].index(source_id)
-    visible = rendered['winners'][0, 0, ..., 0] == source_index
-    return rendered['rgb'][0, 0, 0], rendered['depth'][0, 0, 0], visible
-
-
 def prepare(args, root):
-    from dataclasses import replace
     import torch
     from scripts import evaluate_real_cache_mvp as mvp
     from scripts.composite_examples.camera_path import camera_path, load_camera_path
@@ -102,8 +89,7 @@ def prepare(args, root):
     export_previews = mvp.export_previews
 
     @torch.inference_mode()
-    def replace_camera(scene, root):
-        import os
+    def add_candle(scene, root):
         import numpy as np
         from PIL import Image
         from cosmos_predict1.diffusion.inference.composite_scene import load_prepared_source, SceneSource
@@ -164,52 +150,19 @@ def prepare(args, root):
             candle_labels.source_fingerprint, list(candle_labels.registry.names),
             source_transform=placement,
         )
-        insertion_scene = mvp.SceneSpec(
-            sources=[environment_source, candle_source],
-            environment_source=scene.environment_source,
-            target_w2cs=env.w2c[None, None], target_intrinsics=env.intrinsics[None, None],
-            image_size=scene.image_size,
-        )
-        rgb, depth, visible = render_inserted_rgbd(insertion_scene, 'candle_original')
-        retained = (labels == 0) & env.geometry_mask
-        if not visible.any():
-            raise ValueError('Replacement candle is completely occluded')
-        new_rgb, new_depth = env.rgb.clone(), env.depth.clone()
-        new_rgb[:, visible] = rgb[:, visible]
-        new_depth[visible] = depth[visible]
-        validity = retained | visible
-        updated = replace(prepared, observations={mvp.KEY: replace(
-            env, rgb=new_rgb, depth=new_depth, geometry_mask=validity)},
-            preparation=dict(prepared.preparation, replacement='batch_0008 candle and wax',
-                             camera_removal_labels=str(root / 'environment_labels'),
-                             candle_source=str(root / 'candle_original.npz')))
-        segmentation = mvp.segment_source(updated, sam, rgb_range=(-1, 1),
-                                          prompts={mvp.KEY: []}, environment_masks={mvp.KEY: validity})
-        updated_labels = mvp.label_source(segmentation, source_id=environment_source.source_id)
-        mvp.save_prepared_source(root / 'environment_with_candle.npz', updated)
-        mvp.save_labeled_source(root / 'environment_with_candle_labels', updated_labels)
-        environment_source.prepared_path = root / 'environment_with_candle.npz'
-        environment_source.labels_path = root / 'environment_with_candle_labels'
-        environment_source.fingerprint = updated_labels.source_fingerprint
-        environment_source.selected_ids = [0]
-        Image.fromarray((visible.numpy() * 255).astype(np.uint8)).save(root / 'candle_visible_mask.png')
-        Image.fromarray(((removed & ~visible).numpy() * 255).astype(np.uint8)).save(root / 'seed_removal_mask.png')
-        mvp.rgb_image(new_rgb.masked_fill(~validity[None], -1)).save(root / 'environment_with_candle.png')
+        scene.sources.append(candle_source)
+        scene.validate()
         (root / 'camera_replacement.json').write_text(json.dumps(dict(
             source_batch='batch_0008', target_base=list(base_pixel), height=candle_height,
             contact_surface='Plane fitted to visible tabletop below the removed camera',
             target_depth=target_depth, placement=placement.tolist(), geometry='source_rgbd',
-            removed_camera_pixels=int(removed.sum()), visible_candle_pixels=int(visible.sum()),
-            conditioning='Candle baked into environment RGB-D; cat retains second buffer',
-            holes='Uncovered removed-camera pixels remain invalid for diffusion completion',
+            removed_camera_pixels=int(removed.sum()), candle_source_id=candle_source.source_id,
+            conditioning='Room, cat, and candle share one visibility pass',
         ), indent=2) + '\n')
-        scene.validate()
-        return scene
-
 
     def export_camera_path(cache, poses, intrinsics, root):
         scene = mvp.SceneSpec.load(root / 'scene.json')
-        scene = replace_camera(scene, root)
+        add_candle(scene, root)
         cache = mvp.build_composite_scene(scene, device='cpu')
         poses = camera_path(poses.shape[1], settings)
         scene.target_w2cs = poses
@@ -220,15 +173,14 @@ def prepare(args, root):
         export_previews(cache, poses, intrinsics, root)
 
     mvp.export_previews = export_camera_path
-    mvp.main(arguments)
+    try:
+        mvp.main(arguments)
+    finally:
+        mvp.export_previews = export_previews
 
     # Convert the same path to 121 cameras at output resolution.
-    import torch
-    from scripts.composite_examples.camera_path import camera_path, load_camera_path
-    from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec
-
     root = root / 'inputs'
-    scene = SceneSpec.load(root / 'scene.json')
+    scene = mvp.SceneSpec.load(root / 'scene.json')
     poses, intrinsics = scene.cameras()
     settings = json.loads((root / 'camera_path.json').read_text())
     target = camera_path(121, settings)
@@ -243,13 +195,15 @@ def prepare(args, root):
     scene.save(root / 'scene_121.json')
     print(f'Saved {root / "scene_121.json"}')
 
+
 def generate(root, trajectory=None):
+    from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec
+
     scene_path = root / 'inputs/scene_121.json'
     if not scene_path.is_file():
         raise FileNotFoundError(f'Missing {scene_path}; prepare this example first')
     if trajectory is not None:
         from scripts.composite_examples.camera_path import camera_path, load_camera_path
-        from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec
         scene = SceneSpec.load(scene_path)
         scene.target_w2cs = camera_path(121, load_camera_path(trajectory))
         scene_path = root / 'inputs/scene_121_camera_override.json'
@@ -269,7 +223,8 @@ def generate(root, trajectory=None):
         '--video_save_folder', str(root), '--video_save_name', EXAMPLE,
     ]
     removal_mask = root / 'inputs/seed_removal_mask.png'
-    if removal_mask.is_file():
+    if removal_mask.is_file() and all(source.source_id != 'candle_original'
+                                      for source in SceneSpec.load(scene_path).sources):
         command += ['--seed_removal_mask', str(removal_mask)]
     with (root / 'inference.log').open('w') as log:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:

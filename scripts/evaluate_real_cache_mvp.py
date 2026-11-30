@@ -127,7 +127,7 @@ def adjust_object_depth(scene, multiplier):
 
 @torch.inference_mode()
 def export_previews(cache, poses, intrinsics, root):
-    """Preview every conditioning buffer; joint RGB is a geometric reference only."""
+    """Preview the per-source renders and their fused RGB."""
     root.mkdir(parents=True, exist_ok=True)
     source_ids = cache.conditioning_source_ids
     frames = []
@@ -138,7 +138,6 @@ def export_previews(cache, poses, intrinsics, root):
             poses[:, i:i + 1], intrinsics[:, i:i + 1], start_frame_idx=i, include_depth=True,
         )
         save_render(root, i, rendered)
-        # This joint image is not sent as a conditioning buffer to diffusion.
         joint, _ = combine_visible_buffers(rendered["rgb"], rendered["coverage"])
         joint_image = rgb_image(joint[0, 0, 0])
         joint_image.save(root / f"joint_reference_{i:06d}.png")
@@ -159,10 +158,10 @@ def export_previews(cache, poses, intrinsics, root):
     for index, images in enumerate(buffer_frames):
         images[0].save(root / f"buffer_{index:03d}.gif", save_all=True,
                        append_images=images[1:], duration=100, loop=0)
-    metadata = dict(conditioning_source_ids=source_ids, conditioning_strategy="per_source_latent_concat",
+    metadata = dict(conditioning_source_ids=source_ids, conditioning_strategy="fused_rgb_coverage",
                     conditioning_visibility="joint_nearest_surface", depth_tolerance=cache.depth_tolerance,
                     num_frames=len(frames), image_size=cache.image_size,
-                    joint_reference="Geometric preview only; frame 0 supplies the image-conditioning seed")
+                    joint_reference="Fused warp RGB preview. Frame 0 is also saved as a preview seed.")
     (root / "preview.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print(f"Saved per-source buffers, seed, and preview.gif to {root}")
 
