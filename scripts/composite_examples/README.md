@@ -5,8 +5,9 @@ Activate the configured GPU environment from
 
 ```bash
 conda activate cosmos-predict1
+export CUDA_HOME="$CONDA_PREFIX"
 python scripts/composite_examples/run_duck.py --output-dir outputs/duck_example
-SEED_OCCLUSION_POLICY=allow python scripts/composite_examples/run_cat.py --output-dir outputs/cat_example
+python scripts/composite_examples/run_cat.py --output-dir outputs/cat_example
 python scripts/composite_examples/run_creature.py --output-dir outputs/creature_example
 ```
 
@@ -51,10 +52,8 @@ SAM determines the silhouette, and depth
 determines occlusion. Check the previews for feet, ears, and monitor overlap.
 Removing the bed cat leaves uncovered geometry. The seed builder now fills its
 RGB background with CPU LaMa; source caches keep that geometry unknown. Set up
-the TorchScript checkpoint using [LaMa setup](../../docs/LAMA_SEED_SETUP.md),
-Set `SEED_OCCLUSION_POLICY=allow` only after reviewing the seed uncertainty mask
-when the inserted object overlaps synthesized background. The example runners
-pass this setting to generation; the default remains `reject`.
+the TorchScript checkpoint using [LaMa setup](../../docs/LAMA_SEED_SETUP.md).
+The seed review includes a mask for uncertain environment depth under objects.
 
 The duck is segmented as a yellow body without its red feet. Positive clicks
 select the body/head; negative clicks exclude the feet. A source-grid mask
@@ -76,7 +75,7 @@ to complete. Segmentation and natural finger contact require visual review.
 The boxes are defined near the top of that script and can also be overridden:
 
 ```bash
-CANDLE_BOX='163 94 240 218' CAMERA_REMOVE_BOX='139 164 186 226' SEED_OCCLUSION_POLICY=allow \
+CANDLE_BOX='163 94 240 218' CAMERA_REMOVE_BOX='139 164 186 226' \
   python scripts/composite_examples/run_cat.py
 ```
 
@@ -90,19 +89,21 @@ or [`cat.json`](trajectories/cat.json). These contain fixed absolute poses for
 each demo. Camera movement is independent of scene geometry;
 changing placement does not retarget or rescale the trajectory.
 
-The duck path gradually lowers the camera by 2.5 cache world units and adjusts
-its aim to keep the duck in frame, providing a lower view of the waterline. It retains
-the original first camera. This movement is stored directly as numeric poses.
+Each path eases in and out from the original seed camera. Forward travel is
+measured along that camera's +Z axis in cache world units.
 
-The creature path arcs 65° to the left around the fixed world-space pivot
-(-0.20, 0.0, 1.35), exposing the missing backside of its cache while keeping
-the creature in frame. It preserves the original first camera and eases into
-and out of the orbit. This movement is also stored directly as numeric poses.
+| Demo | Camera move | Forward travel |
+| --- | --- | ---: |
+| Cat | Pushes toward the table, curving right for a closer side view of the cat and candle | 0.72 |
+| Creature | Moves into the bedroom while arcing left around the creature | 0.82 |
+| Duck | Pushes toward the duck, curves right, and descends toward the waterline | 3.34 |
 
 Pass a different poses-only file with `--camera-path my_camera.json`. Preparation
 saves that JSON as `inputs/camera_path.json` and samples it for both the 24-frame
 preview and 121-frame generation scene. `--generate-only` uses saved scene matrices;
 adding `--camera-path` writes an override scene for that generation.
+To use a revised bundled path with an already prepared scene, pass
+`--camera-path scripts/composite_examples/trajectories/<demo>.json`.
 `CAMERA_DOLLY_FORWARD` and `CAMERA_DOLLY_SIDEWAYS` are no longer read.
 
 For CPU preparation and later GPU generation in the same output directory:

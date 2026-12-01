@@ -232,20 +232,15 @@ Per-pixel depth ordering handles intersecting planes. Equal-depth object ties
 prefer sorted source ID then instance ID; environment ties use the renderer's
 absolute depth tolerance and source ordering.
 
-By default, overlaps with missing depth or local depth boundaries raise an
-error before diffusion weights load. Correct the scene/depth or explicitly use `--seed_occlusion_policy allow` (preview:
-`--seed-occlusion-policy allow`). This draws objects over missing environment
-depth and uses the available depth at uncertain boundaries; the uncertain
-regions are saved, not treated as reliable geometry.
-
-Python callers can adjust `seed_plane_depths` (a dict) and
-`seed_occlusion_policy` on `generate()`. The seed has complete RGB;
-this does not imply complete or trustworthy 3D geometry.
+The seed draws objects over missing environment depth and uses available depth
+at uncertain boundaries. It saves uncertain overlaps for review. Python callers
+can adjust `seed_plane_depths` on `generate()`. A complete RGB seed can still
+have gaps in its measured 3D geometry.
 
 Generation always saves:
 
 - `seed_metadata.json`: fixed image-space construction, plane depths and projected
-  bounds, explicit uncertainty policy, source fingerprints and ownership ordering.
+  bounds, uncertain pixel count, source fingerprints and ownership ordering.
 - `seed_diagnostics.npz`: ownership `(source index, canonical object ID)`, proxy
   depth (zero for background), uncertainty, observed/synthesized RGB masks, and
   environment depth validity for image-space seeds. Antialiased pixels may mix

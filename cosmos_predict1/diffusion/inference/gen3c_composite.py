@@ -22,8 +22,6 @@ def create_parser():
     parser.add_argument('--seed_removal_mask', help='Optional source-resolution grayscale mask of already removed geometry')
     parser.add_argument('--seed_plane_depths', type=json.loads,
                         help='JSON object mapping source_id:instance_id to source-camera plane depth')
-    parser.add_argument('--seed_occlusion_policy', choices=('reject', 'allow'), default='reject',
-                        help='Reject uncertain depth overlaps, or explicitly allow and record them')
     parser.add_argument('--sdamodal_checkpoint', type=Path, help='Enable amodal masking with this SDAmodal checkpoint')
     parser.add_argument('--sdamodal_dift_model', default='stabilityai/stable-diffusion-2-1',
                         help='DIFT model ID or local Diffusers model directory')
@@ -64,7 +62,6 @@ def demo(args, scene_spec=None):
     poses, intrinsics = scene.cameras()
     build_image_space_seed(scene, build_composite_scene(scene), poses[0, 0], intrinsics[0, 0],
                            plane_depths=getattr(args, 'seed_plane_depths', None),
-                           occlusion_policy=getattr(args, 'seed_occlusion_policy', 'reject'),
                            removal_mask=getattr(args, 'seed_removal_mask', None))
     from cosmos_predict1.diffusion.inference.gen3c_pipeline import Gen3cPipeline
     from cosmos_predict1.utils import misc
@@ -146,7 +143,6 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
             num_frames=args.num_video_frames, device=device, review_dir=review_dir,
             generation_settings=settings,
             seed_plane_depths=getattr(args, 'seed_plane_depths', None),
-            seed_occlusion_policy=getattr(args, 'seed_occlusion_policy', 'reject'),
             seed_removal_mask=getattr(args, 'seed_removal_mask', None),
             occlusion_predictor=predictor,
         )

@@ -256,12 +256,9 @@ OMP_NUM_THREADS=4 python -m scripts.preview_composite_seed \
   --output-dir outputs/candle_seed_preview --compare-rendered
 ```
 
-Inspect `seed.png` and the comparison in `cache_render_reference/`. If uncertain
-occlusion is reported, inspect the depth or rerun with
-`--seed-occlusion-policy allow` to save a preview with flagged regions in
-`seed_uncertainty.png`. This explicitly accepts uncertain depth decisions.
-No seed-selection flag is needed for inference. Add
-`--seed_occlusion_policy allow` only if that policy was inspected and chosen.
+Inspect `seed.png` and the comparison in `cache_render_reference/`. The
+`seed_uncertainty.png` mask highlights object overlaps with uncertain
+environment depth.
 Use a new output name/directory for each experiment. Warp buffers retain the
 same rendering path. Nonplanar objects may need placement
 adjustment when represented as textured planes.

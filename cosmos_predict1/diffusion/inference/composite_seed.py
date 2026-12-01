@@ -46,16 +46,14 @@ def _sample(image, xy, *, nearest=False, border=cv2.BORDER_CONSTANT):
 
 @torch.no_grad()
 def build_image_space_seed(scene, composite, first_w2c, first_intrinsics, *,
-                           plane_depths=None, occlusion_policy='reject', boundary_threshold=.05,
+                           plane_depths=None, boundary_threshold=.05,
                            removal_mask=None):
     """Paste calibrated textured planes over a same-camera environment RGB image.
 
-    plane_depths maps 'source_id:canonical_id' to source-camera Z. Unknown overlap
-    depth is rejected by default; 'allow' draws over it and records uncertainty.
+    plane_depths maps 'source_id:canonical_id' to source-camera Z. The builder
+    uses available depth for visibility and records uncertain overlaps.
     The builder never consumes adaptive RGB, coverage, or visibility winners.
     """
-    if occlusion_policy not in ('reject', 'allow'):
-        raise ValueError('Seed occlusion policy must be reject or allow')
     if not math.isfinite(boundary_threshold) or boundary_threshold <= 0:
         raise ValueError('Seed boundary threshold must be finite and positive')
     if plane_depths is not None and not isinstance(plane_depths, Mapping):
@@ -172,9 +170,6 @@ def build_image_space_seed(scene, composite, first_w2c, first_intrinsics, *,
                                 where=np.abs(denominator) > 1e-10)
             support = (alpha > 1e-6) & np.isfinite(proxy_z) & (proxy_z > 1e-6)
             uncertainty = support & uncertain_depth
-            if uncertainty.any() and occlusion_policy == 'reject':
-                raise ValueError(f'Uncertain environment occlusion for {key} at {int(uncertainty.sum())} pixels; '
-                                 'inspect depth or explicitly choose the allow occlusion policy')
             closer = (proxy_z < z - composite.depth_tolerance)
             tied = np.abs(proxy_z - z) <= composite.depth_tolerance
             visible = support & (~depth_valid | closer | (tied & (sid < env_id)))
@@ -220,7 +215,7 @@ def build_image_space_seed(scene, composite, first_w2c, first_intrinsics, *,
                         environment_pose_matches=True, environment_fov_covered=True,
                         source_ids=source_ids,
                         source_fingerprints={sid: composite.sources[sid].source_fingerprint for sid in source_ids},
-                        planes=records, occlusion_policy=occlusion_policy, inpainting=inpainting,
+                        planes=records, inpainting=inpainting,
                         synthesized_pixels=int(synthesized.sum()),
                         boundary_threshold=boundary_threshold, uncertain_pixels=int(uncertainty.sum()),
                         observed_definition='RGB has no LaMa contribution; not measured target-view geometry'))

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from PIL import Image
 
 from cosmos_predict1.diffusion.inference.instance_segmentation import file_sha256
 
@@ -65,9 +66,39 @@ def save_seed_result(directory, result):
 def save_occlusion_object(directory, frame, source_id, instance_id, observed, silhouette, missing):
     """Save an individual object prediction in target-frame coordinates."""
     source_key = hashlib.sha256(source_id.encode()).hexdigest()
-    np.savez_compressed(directory / f'{frame:06d}_{source_key}_{instance_id}.npz',
-                        source_id=source_id, instance_id=instance_id, observed=observed.cpu().numpy(), silhouette=silhouette.cpu().numpy(),
+    path = directory / f'{frame:06d}_{source_key}_{instance_id}.npz'
+    np.savez_compressed(path, source_id=source_id, instance_id=instance_id,
+                        observed=observed.cpu().numpy(), silhouette=silhouette.cpu().numpy(),
                         missing=missing.cpu().numpy())
+    return path
+
+
+def save_occlusion_previews(frame_paths, *, fps):
+    """Animate the saved masks for each object in a chunk."""
+    objects = {}
+    for path in sorted(frame_paths):
+        _, object_key = path.stem.split('_', 1)
+        objects.setdefault(object_key, []).append(path)
+
+    # Background, observed coverage, and predicted missing pixels.
+    palette = [10, 17, 24, 104, 200, 221, 244, 184, 91]
+    for object_key, paths in objects.items():
+        frames = []
+        for path in paths:
+            with np.load(path, allow_pickle=False) as masks:
+                pixels = masks['observed'].astype(np.uint8)
+                pixels[masks['missing']] = 2
+            frame = Image.fromarray(pixels)
+            frame.putpalette(palette)
+            if frame.width > 640:
+                height = max(1, round(frame.height * 640 / frame.width))
+                frame = frame.resize((640, height), Image.Resampling.NEAREST)
+            frames.append(frame)
+        # GIF stores centiseconds. Round frame boundaries to keep the playback duration accurate.
+        times = [round(index * 100 / fps) for index in range(len(frames) + 1)]
+        duration = [10 * (end - start) for start, end in zip(times, times[1:])]
+        frames[0].save(paths[0].with_name(f'preview_{object_key}.gif'), save_all=True,
+                       append_images=frames[1:], duration=duration, loop=0)
 
 
 def save_occlusion_review(directory, start, rendered, missing, cleared):

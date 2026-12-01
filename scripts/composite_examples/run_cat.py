@@ -221,7 +221,6 @@ def generate(root, trajectory=None):
         '--prompt', prompt, '--num_video_frames', '121', '--height', '704', '--width', '1280',
         '--fps', '24', '--guidance', os.environ.get('GUIDANCE', '1'),
         '--seed', os.environ.get('SEED', '1'), '--num_steps', os.environ.get('NUM_STEPS', '35'),
-        '--seed_occlusion_policy', os.environ.get('SEED_OCCLUSION_POLICY', 'reject'),
         '--offload_diffusion_transformer', '--offload_tokenizer',
         '--offload_text_encoder_model', '--offload_guardrail_models', '--disable_guardrail',
         '--video_save_folder', str(root), '--video_save_name', EXAMPLE,

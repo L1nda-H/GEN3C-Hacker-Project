@@ -16,7 +16,6 @@ def main():
     parser.add_argument('--output-dir', required=True, type=Path)
     parser.add_argument('--seed-plane-depths', type=json.loads)
     parser.add_argument('--seed-removal-mask', help='Source-resolution grayscale mask of already removed geometry')
-    parser.add_argument('--seed-occlusion-policy', choices=('reject', 'allow'), default='reject')
     parser.add_argument('--compare-rendered', action='store_true')
     args = parser.parse_args()
     scene = SceneSpec.load(args.scene_spec)
@@ -24,7 +23,7 @@ def main():
     poses, intrinsics = scene.cameras()
     result = build_image_space_seed(scene, composite, poses[0, 0], intrinsics[0, 0],
                                     plane_depths=args.seed_plane_depths,
-                                    occlusion_policy=args.seed_occlusion_policy, removal_mask=args.seed_removal_mask)
+                                    removal_mask=args.seed_removal_mask)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     scene.save(args.output_dir / 'scene.json')
     save_seed_result(args.output_dir, result)

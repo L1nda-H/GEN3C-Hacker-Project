@@ -9,7 +9,7 @@ from cosmos_predict1.diffusion.inference.cache3d_composite import combine_visibl
 from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec, build_composite_scene
 from cosmos_predict1.diffusion.inference.composite_review import save_manifest, save_render, source_manifest
 from cosmos_predict1.diffusion.inference.composite_review import (
-    save_occlusion_object, save_occlusion_review, save_seed_result,
+    save_occlusion_object, save_occlusion_previews, save_occlusion_review, save_seed_result,
 )
 from cosmos_predict1.diffusion.inference.composite_occlusion import apply_missing_object_masks, predict_missing_masks
 from cosmos_predict1.diffusion.inference.composite_seed import build_image_space_seed
@@ -30,7 +30,7 @@ class Gen3cCompositePipeline:
     def generate(self, scene: SceneSpec, *, prompt, negative_prompt=None,
                  num_frames=None, device='cuda', review_dir,
                  generation_settings=None, prepared_composite=None, seed_plane_depths=None,
-                 seed_occlusion_policy='reject', seed_removal_mask=None, occlusion_predictor=None):
+                 seed_removal_mask=None, occlusion_predictor=None):
         """Return normal pipeline output, or None if any chunk is guardrail-blocked.
 
         The first seed is always a complete image-space composite of source RGB.
@@ -103,8 +103,7 @@ class Gen3cCompositePipeline:
         try:
             initial_seed = build_image_space_seed(
                 scene, composite, poses[0, 0], intrinsics[0, 0],
-                plane_depths=seed_plane_depths, occlusion_policy=seed_occlusion_policy,
-                removal_mask=seed_removal_mask)
+                plane_depths=seed_plane_depths, removal_mask=seed_removal_mask)
             record(seed_metadata=initial_seed.metadata, seed_coverage=initial_seed.metadata['completeness'])
             if is_writer:
                 save_seed_result(review_dir, initial_seed)
@@ -124,6 +123,7 @@ class Gen3cCompositePipeline:
                     missing, boundary = self._predict_missing(
                         composite, poses[:, start:end], intrinsics[:, start:end], start, occlusion_predictor,
                         boundary, review_dir / f'occlusion_objects_{start:06d}', is_writer, distributed,
+                        fps=settings.get('fps') or 24,
                     )
                     cleared = apply_missing_object_masks(rendered, missing, environment_slot)
                     if is_writer:
@@ -163,15 +163,20 @@ class Gen3cCompositePipeline:
 
     @staticmethod
     def _predict_missing(composite, poses, intrinsics, start, predictor, boundary, review_dir,
-                         is_writer, distributed):
+                         is_writer, distributed, *, fps):
         error = None
         if is_writer:
             try:
                 review_dir.mkdir(exist_ok=True)
+                frame_paths = []
+
+                def save_frame(*args):
+                    frame_paths.append(save_occlusion_object(review_dir, *args))
+
                 missing, boundary = predict_missing_masks(
-                    composite, poses, intrinsics, start, predictor, boundary,
-                    lambda *args: save_occlusion_object(review_dir, *args),
+                    composite, poses, intrinsics, start, predictor, boundary, save_frame,
                 )
+                save_occlusion_previews(frame_paths, fps=fps)
             except Exception as exc:
                 error = exc
         else:
