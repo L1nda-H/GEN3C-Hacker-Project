@@ -104,6 +104,7 @@ class Cache3D_Composite:
         self._placement_conflicts = set()
         self._sample_tables = {}
         self._joint_table = None
+        self._removed_environment_samples = None
         self._table_rgb_range = self.rgb_range
         self._source_cameras = {}
 
@@ -112,6 +113,8 @@ class Cache3D_Composite:
             self._sample_tables.clear()
         else:
             self._sample_tables.pop(source_id, None)
+        if source_id is None or source_id == self.environment_source_id:
+            self._removed_environment_samples = None
         self._joint_table = None
 
     @property
@@ -444,6 +447,19 @@ class Cache3D_Composite:
                 )
         return self._joint_table
 
+    def _environment_removal_table(self):
+        source_id = self.environment_source_id
+        cache = self._source(source_id)
+        if self._removed_environment_samples is None:
+            removed_ids = sorted(set(cache.object_registry.names) - self.selections[source_id])
+            points = cache.input_points.reshape(-1, 3)
+            removed = torch.isin(cache.input_labels.reshape(-1), torch.tensor(removed_ids, dtype=torch.int64))
+            removed &= cache.input_mask.reshape(-1).bool() & torch.isfinite(points).all(-1)
+            tangents = (self._source_pixel_tangents(source_id, cache)[removed] if removed.any()
+                        else points.new_empty((0, 2, 3)))
+            self._removed_environment_samples = _SampleTable(points[removed].float(), None, None, tangents)
+        return self._removed_environment_samples
+
     def iter_object_renders(self, target_w2cs, target_intrinsics, start_frame_idx=0):
         """Yield (source_id, instance_id, absolute start, RGB, coverage) for isolated objects."""
         poses, intrinsics = self._target_cameras(target_w2cs, target_intrinsics, start_frame_idx)
@@ -466,7 +482,7 @@ class Cache3D_Composite:
                     yield source_id, instance_id, start_frame_idx + start, image, coverage
 
     def _render_frames(self, poses, intrinsics, *, rgb, depth, diagnostics, source_slots=None,
-                       include_environment_winner=False, table=None):
+                       include_environment_winner=False, table=None, removed_environment=None):
         # Ownership needs sample metadata, but never full diagnostic outputs.
         if table is None:
             table = self._joint_render_table(rgb=rgb, diagnostics=diagnostics or source_slots is not None)
@@ -483,8 +499,9 @@ class Cache3D_Composite:
         coverage = torch.zeros(frames * slots * pixels, device=device, dtype=torch.float32)
         image = torch.full((frames * slots * pixels, 3), -1., device=device, dtype=torch.float32) if rgb else None
         z_buffer = torch.zeros_like(coverage) if depth else None
-        if include_environment_winner:
+        if include_environment_winner or removed_environment is not None:
             environment_index = sorted(self.sources).index(self.environment_source_id)
+        if include_environment_winner:
             environment_winner = torch.zeros(frames * pixels, dtype=torch.bool, device=device)
         if diagnostics:
             winners = torch.full((frames * pixels, 3), -1, dtype=torch.int64, device=device)
@@ -492,6 +509,11 @@ class Cache3D_Composite:
         for start in range(0, frames, self.frame_chunk_size):
             end = min(start + self.frame_chunk_size, frames)
             winner, nearest = self._resolve_visibility(points, poses[start:end], intrinsics[start:end], table.tangents)
+            if removed_environment is not None:
+                removed_depth = self._resolve_visibility(
+                    removed_environment.points, poses[start:end], intrinsics[start:end], removed_environment.tangents,
+                )[1]
+                removal = ((removed_depth > 0) & (removed_depth <= nearest + self.depth_tolerance)).flatten()
             if diagnostics:
                 nearest_depth[start * pixels:end * pixels] = nearest.reshape(-1)
             winner = winner.reshape(-1)
@@ -503,6 +525,12 @@ class Cache3D_Composite:
                 if not covered.numel():
                     continue
                 rank = batch[covered].cpu()
+                if removed_environment is not None:
+                    owners = metadata[rank]
+                    background = (owners[:, 0] == environment_index) & (owners[:, 1] == 0)
+                    keep = ~(background.to(device) & removal[offset + covered])
+                    covered = covered[keep]
+                    rank = rank[keep.cpu()]
                 frame = (offset + covered) // pixels + start
                 slot = 0 if slot_map is None else slot_map[metadata[rank, 0]].to(device)
                 destination = (frame * slots + slot) * pixels + (offset + covered) % pixels
@@ -553,6 +581,7 @@ class Cache3D_Composite:
         RGB is [1,T,N,3,H,W], coverage [1,T,N,1,H,W], and optional camera-Z
         depth [1,T,N,H,W]. Empty or fully hidden geometry retains its slot;
         sources with no selection are omitted. Hole values are -1/0/0.
+        Projected removed environment objects leave holes in background coverage.
         Optional environment_winner [T,H,W] identifies visible environment instance 0.
         """
         poses, intrinsics = self._target_cameras(target_w2cs, target_intrinsics, start_frame_idx)
@@ -560,9 +589,11 @@ class Cache3D_Composite:
         selected_slots = {name: i for i, name in enumerate(source_ids)}
         source_slots = tuple(selected_slots.get(name, -1) for name in sorted(self.sources))
         with torch.autocast(device_type=poses.device.type, enabled=False):
+            removed = self._environment_removal_table()
             return self._render_frames(poses, intrinsics, rgb=True, depth=include_depth,
                                        diagnostics=False, source_slots=source_slots,
-                                       include_environment_winner=include_environment_winner)
+                                       include_environment_winner=include_environment_winner,
+                                       removed_environment=removed if len(removed.points) else None)
 
     @property
     def conditioning_source_ids(self):
