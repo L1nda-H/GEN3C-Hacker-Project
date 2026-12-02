@@ -56,7 +56,7 @@ def preflight(args, *, needs_preparation):
         import torch
         if not torch.cuda.is_available():
             raise RuntimeError('CUDA is required for SDAmodal and GEN3C; use --prepare-only on CPU')
-        sdamodal_arguments(foreground_masking=args.foreground_masking)
+        sdamodal_arguments(outline_fill=args.outline_fill, foreground_masking=args.foreground_masking)
     if not (args.prepare_only or args.sdamodal_only):
         checkpoint = Path(os.environ.get('CHECKPOINT_DIR', 'checkpoints')) / 'Gen3C-Cosmos-7B/model.pt'
         if not checkpoint.is_file():
@@ -127,7 +127,7 @@ def prepare(args, root):
     scene.save(root / 'scene_121.json')
     print(f'Saved {root / "scene_121.json"}')
 
-def generate(root, trajectory=None, *, filter_points_threshold=1.0, foreground_masking=False):
+def generate(root, trajectory=None, *, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False):
     scene_path = root / 'inputs/scene_121.json'
     if not scene_path.is_file():
         raise FileNotFoundError(f'Missing {scene_path}; prepare this example first')
@@ -144,7 +144,7 @@ def generate(root, trajectory=None, *, filter_points_threshold=1.0, foreground_m
         sys.executable, '-m', 'cosmos_predict1.diffusion.inference.gen3c_composite',
         '--scene_spec', str(scene_path),
         '--checkpoint_dir', os.environ.get('CHECKPOINT_DIR', 'checkpoints'),
-        *sdamodal_arguments(filter_points_threshold=filter_points_threshold,
+        *sdamodal_arguments(filter_points_threshold=filter_points_threshold, outline_fill=outline_fill,
                            foreground_masking=foreground_masking),
         '--prompt', prompt, '--num_video_frames', '121', '--height', '704', '--width', '1280',
         '--fps', '24', '--guidance', os.environ.get('GUIDANCE', '1'),
@@ -185,7 +185,7 @@ def main():
         with log_output(root / 'prepare.log'):
             prepare(args, root)
     trajectory_override = args.camera_path if reuse_scene else None
-    mask_options = dict(filter_points_threshold=args.filter_points_threshold,
+    mask_options = dict(filter_points_threshold=args.filter_points_threshold, outline_fill=args.outline_fill,
                         foreground_masking=args.foreground_masking)
     if args.sdamodal_only:
         with log_output(root / 'sdamodal.log'):

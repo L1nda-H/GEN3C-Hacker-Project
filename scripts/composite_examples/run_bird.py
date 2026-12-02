@@ -96,14 +96,14 @@ def prepare(scene_path, root, trajectory):
         export_previews(cache, preview_poses, preview_intrinsics, inputs)
 
 
-def generate(root, *, filter_points_threshold=1.0, foreground_masking=False):
+def generate(root, *, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False):
     if os.environ.get("CONDA_PREFIX"):
         os.environ.setdefault("CUDA_HOME", os.environ["CONDA_PREFIX"])
     subprocess.run([
         sys.executable, "-m", "cosmos_predict1.diffusion.inference.gen3c_composite",
         "--scene_spec", str(root / "inputs/scene_121.json"),
         "--checkpoint_dir", os.environ.get("CHECKPOINT_DIR", "checkpoints"),
-        *sdamodal_arguments(filter_points_threshold=filter_points_threshold,
+        *sdamodal_arguments(filter_points_threshold=filter_points_threshold, outline_fill=outline_fill,
                            foreground_masking=foreground_masking),
         "--prompt", "A red-winged blackbird among pink magnolia blossoms. The camera moves closer "
                     "and arcs around the bird, with blurred foreground petals partially obscuring it.",
@@ -131,7 +131,7 @@ def main():
     args = parser.parse_args()
     os.environ.setdefault("OMP_NUM_THREADS", "4")
     root = args.output_dir.resolve()
-    mask_options = dict(filter_points_threshold=args.filter_points_threshold,
+    mask_options = dict(filter_points_threshold=args.filter_points_threshold, outline_fill=args.outline_fill,
                         foreground_masking=args.foreground_masking)
     scene_ready = (root / "inputs/scene_121.json").is_file()
     if args.generate_only:

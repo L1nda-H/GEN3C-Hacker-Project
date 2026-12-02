@@ -25,7 +25,10 @@ def create_parser():
     parser.add_argument('--seed_removal_mask', help='Optional source-resolution grayscale mask of already removed geometry')
     parser.add_argument('--seed_plane_depths', type=json.loads,
                         help='JSON object mapping source_id:instance_id to source-camera plane depth')
-    parser.add_argument('--sdamodal_checkpoint', type=Path, help='Enable amodal masking with this SDAmodal checkpoint')
+    predictor = parser.add_mutually_exclusive_group()
+    predictor.add_argument('--sdamodal_checkpoint', type=Path, help='Enable amodal masking with this SDAmodal checkpoint')
+    predictor.add_argument('--outline_fill', '--outline-fill', action='store_true',
+                           help='Mark enclosed gaps in isolated object renders as unknown')
     parser.add_argument('--foreground_masking', '--foreground-masking', action='store_true',
                         help='Clear environment coverage behind source depth edges')
     parser.add_argument('--sdamodal_dift_model', default='stabilityai/stable-diffusion-2-1',
@@ -132,7 +135,11 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
         settings['checkpoint_revision'] = 'sha256:' + file_sha256(
             Path(args.checkpoint_dir) / 'Gen3C-Cosmos-7B' / 'model.pt')
     predictor = None
-    if getattr(args, 'sdamodal_checkpoint', None) is not None:
+    if getattr(args, 'outline_fill', False):
+        from cosmos_predict1.diffusion.inference.composite_occlusion import OutlineFillPredictor
+
+        predictor = OutlineFillPredictor()
+    elif getattr(args, 'sdamodal_checkpoint', None) is not None:
         from cosmos_predict1.diffusion.inference.sdamodal_predictor import SDAmodalPredictor
 
         predictor = SDAmodalPredictor(args.sdamodal_checkpoint, device=device,

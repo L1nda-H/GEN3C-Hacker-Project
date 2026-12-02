@@ -78,46 +78,28 @@ run. It accepts `--camera-path` and requires CUDA, SDAmodal, and DIFT. Look in
 per-frame masks. Bird writes directly to `<output-dir>/sdamodal_preview/`.
 Cyan shows observed object pixels. Orange shows predicted missing pixels.
 
-Use `--foreground-masking` with `--generate-only` to clear environment coverage
-behind source depth edges, or with `--mask-only` to save the masks for inspection.
-All four runners accept this flag. It runs without SDAmodal or DIFT, and mask
-previews save `foreground_*.npz` under `occlusion_preview/` in the demo directory.
+To preview enclosed gaps from the isolated object render, use `--outline-fill`.
+Add `--foreground-masking` to also clear environment coverage behind source
+depth edges, or use it on its own to inspect that check separately.
+
+```bash
+python scripts/composite_examples/run_duck.py --mask-only --outline-fill \
+  --filter-points-threshold 0.05 --output-dir outputs/duck_example
+python scripts/composite_examples/run_duck.py --generate-only --outline-fill --foreground-masking \
+  --filter-points-threshold 0.05 --output-dir outputs/duck_example
+```
+
+Either flag selects a mode that runs without SDAmodal or DIFT. All four runners
+accept both flags. The outline preview saves per-object GIFs under
+`occlusion_preview/` in the demo directory. The foreground preview saves
+`foreground_*.npz` masks there. Both methods mark target pixels as unknown for
+GEN3C when the environment owns their conditioning.
 
 | Case | Composition | Placement in 320 × 240 preview |
 | --- | --- | --- |
 | `duck` | Duck body from `batch_0000` in `batch_0001` | Feet excluded; body height 120 pixels (half the image); lowest body pixels anchored to the measured water surface at (160, 204), with no foreground depth offset |
 | `cat` | Cat from `batch_0002` in `batch_0007`, plus candle from `batch_0008` | Smaller cat on tabletop at man's anatomical right / image-left; base (115, 216), height 100; depth multiplier 0.95 puts it in front of the man and behind the monitor; handheld camera replaced with the lit candle and wax puddle |
 | `creature` | Creature from `batch_0008` in the bed of `batch_0002` | Select creature rather than candle; base (113, 178), height 145; segment and exclude the original cat |
-
-The half-height duck scales to approximately 352 pixels in the output. Imported
-objects retain their source RGB-D depth, including observed surface relief.
-The camera moves around the objects in static source caches. Prepare existing
-scenes again if their cached geometry was previously flattened to a plane.
-SAM determines the silhouette, and depth
-determines occlusion. Check the previews for feet, ears, and monitor overlap.
-Removing the bed cat leaves uncovered geometry. The seed builder now fills its
-RGB background with CPU LaMa; source caches keep that geometry unknown. Set up
-the TorchScript checkpoint using [LaMa setup](../../docs/LAMA_SEED_SETUP.md).
-The seed review includes a mask for uncertain environment depth under objects.
-
-The duck is segmented as a yellow body without its red feet. Positive clicks
-select the body/head; negative clicks exclude the feet. A source-grid mask
-refinement excludes rows 178 and below and red transition pixels from row 170,
-retaining the beak. This avoids the depth discontinuity between body and feet.
-The upright body uses its own bottom pixels as the pivot, placed at the water's
-measured 3D position at (160, 204). The earlier 50-degree tilt is removed.
-The prompt requests a floating belly and water-contact ripples; those appearance
-effects are synthesized by GEN3C.
-
-The cat example also segments out the camera between the man's hands and
-inserts the candle from `batch_0008`, including its flame and melted wax puddle.
-The candle is placed at base (162, 223), height 60 preview pixels, with its lowest
-selected wax pixels anchored to a plane fitted to the visible tabletop below
-the removed camera. This smaller, lower placement moves it slightly toward the
-man in depth. Retained foreground geometry, including hands,
-occludes it according to depth. Uncovered camera pixels remain holes for GEN3C
-to complete. Segmentation and natural finger contact require visual review.
-The boxes are defined near the top of that script and can also be overridden:
 
 ```bash
 CANDLE_BOX='163 94 240 218' CAMERA_REMOVE_BOX='139 164 186 226' \

@@ -1,6 +1,26 @@
-"""Amodal masks for unknown object coverage in composite conditioning."""
+"""Masks for unknown object coverage in composite conditioning."""
 
+import cv2
+import numpy as np
 import torch
+
+
+class OutlineFillPredictor:
+    """Fill enclosed gaps in one isolated, target-view object render."""
+
+    radius = 4
+    metadata = {'name': 'outline_fill', 'closing_radius_px': radius}
+
+    def predict(self, rgb, observed_coverage):
+        observed = observed_coverage.cpu().numpy().astype(np.uint8)
+        padding = self.radius + 1
+        padded = np.pad(observed, padding)
+        size = 2 * self.radius + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (size, size))
+        closed = cv2.morphologyEx(padded, cv2.MORPH_CLOSE, kernel)
+        cv2.floodFill(closed, None, (0, 0), 2)
+        silhouette = closed[padding:-padding, padding:-padding] != 2
+        return torch.from_numpy(silhouette).to(observed_coverage.device)
 
 
 def predict_missing_masks(composite, poses, intrinsics, start, predictor, boundary, review=None):
