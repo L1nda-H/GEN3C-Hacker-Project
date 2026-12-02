@@ -12,7 +12,7 @@ python scripts/composite_examples/run_creature.py --output-dir outputs/creature_
 ```
 
 Each script owns its example's preparation and generation pipeline. They accept
-`--prepare-only`, `--generate-only`, and `--output-dir`. For example:
+`--prepare-only`, `--generate-only`, `--sdamodal-only`, and `--output-dir`. For example:
 
 ```bash
 .venv/bin/python scripts/composite_examples/run_duck.py \
@@ -37,6 +37,19 @@ to use a different model ID or a local Diffusers directory. CPU-only preparation
 can run without these weights.
 [SDAmodal setup](../../docs/SDAMODAL_INTEGRATION.md)
 
+Use `--sdamodal-only` to inspect the masks before GEN3C video generation.
+
+```bash
+python scripts/composite_examples/run_duck.py --sdamodal-only \
+  --output-dir outputs/duck_example
+```
+
+This mode reuses a prepared scene when available, or prepares one on the first
+run. It accepts `--camera-path` and requires CUDA, SDAmodal, and DIFT. Look in
+`<output-dir>/<demo>/sdamodal_preview/` for per-object GIFs and full-resolution
+per-frame masks. Cyan shows observed object pixels. Orange shows predicted
+missing pixels.
+
 | Case | Composition | Placement in 320 × 240 preview |
 | --- | --- | --- |
 | `duck` | Duck body from `batch_0000` in `batch_0001` | Feet excluded; body height 120 pixels (half the image); lowest body pixels anchored to the measured water surface at (160, 204), with no foreground depth offset |
@@ -45,9 +58,8 @@ can run without these weights.
 
 The half-height duck scales to approximately 352 pixels in the output. Imported
 objects retain their source RGB-D depth, including observed surface relief.
-These are static source caches with a forward and sideways dolly toward the
-scene center; source motion is not replayed. Prepare existing scenes again if
-their cached geometry was previously flattened to a plane.
+The camera moves around the objects in static source caches. Prepare existing
+scenes again if their cached geometry was previously flattened to a plane.
 SAM determines the silhouette, and depth
 determines occlusion. Check the previews for feet, ears, and monitor overlap.
 Removing the bed cat leaves uncovered geometry. The seed builder now fills its
@@ -89,14 +101,14 @@ or [`cat.json`](trajectories/cat.json). These contain fixed absolute poses for
 each demo. Camera movement is independent of scene geometry;
 changing placement does not retarget or rescale the trajectory.
 
-Each path eases in and out from the original seed camera. Forward travel is
-measured along that camera's +Z axis in cache world units.
+Each path eases away from the original seed camera and finishes at a rear
+three-quarter view, aimed at the placed object.
 
-| Demo | Camera move | Forward travel |
-| --- | --- | ---: |
-| Cat | Pushes toward the table, curving right for a closer side view of the cat and candle | 0.72 |
-| Creature | Moves into the bedroom while arcing left around the creature | 0.82 |
-| Duck | Pushes toward the duck, curves right, and descends toward the waterline | 3.34 |
+| Demo | Camera move |
+| --- | --- |
+| Cat | Approaches the table and arcs to the right behind the cat |
+| Creature | Rises as it arcs to the left behind the creature |
+| Duck | Descends toward the waterline and arcs to the right behind the duck |
 
 Pass a different poses-only file with `--camera-path my_camera.json`. Preparation
 saves that JSON as `inputs/camera_path.json` and samples it for both the 24-frame
@@ -121,8 +133,8 @@ Scene JSON stores absolute source artifact paths. If moving prepared outputs to
 another machine, keep the same absolute paths or update `prepared_path` and
 `labels_path` in `inputs/scene_121.json` for each case.
 
-Use the corresponding script to run each composition. `camera_path.py` shares
-only the dolly calculation; each Python script contains its own boxes, placement,
+Use the corresponding script to run each composition. `camera_path.py` loads
+and samples poses. Each demo script defines its own boxes, placement,
 preparation, trajectory conversion, prompt, and diffusion invocation.
 Run each script with your chosen Python executable; `CHECKPOINT_DIR` chooses the diffusion
 checkpoint root (SAM stays at `checkpoints/sam2.1_hiera_tiny.pt`, as in the MVP).

@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from cosmos_predict1.diffusion.inference.composite_occlusion import predict_missing_masks
 from cosmos_predict1.diffusion.inference.instance_segmentation import file_sha256
 
 
@@ -106,3 +107,16 @@ def save_occlusion_review(directory, start, rendered, missing, cleared):
     np.savez_compressed(directory / f'occlusion_{start:06d}.npz',
                         **{name: value.cpu().numpy() for name, value in rendered.items()},
                         missing=missing.cpu().numpy(), cleared=cleared.cpu().numpy())
+
+
+def predict_and_save_occlusion(composite, poses, intrinsics, start, predictor, boundary, directory, *, fps):
+    """Predict object silhouettes and write their masks and GIF previews."""
+    directory.mkdir(parents=True, exist_ok=True)
+    frame_paths = []
+
+    def save_frame(*args):
+        frame_paths.append(save_occlusion_object(directory, *args))
+
+    missing, boundary = predict_missing_masks(composite, poses, intrinsics, start, predictor, boundary, save_frame)
+    save_occlusion_previews(frame_paths, fps=fps)
+    return missing, boundary

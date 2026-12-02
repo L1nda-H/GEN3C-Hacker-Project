@@ -9,9 +9,9 @@ from cosmos_predict1.diffusion.inference.cache3d_composite import combine_visibl
 from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec, build_composite_scene
 from cosmos_predict1.diffusion.inference.composite_review import save_manifest, save_render, source_manifest
 from cosmos_predict1.diffusion.inference.composite_review import (
-    save_occlusion_object, save_occlusion_previews, save_occlusion_review, save_seed_result,
+    predict_and_save_occlusion, save_occlusion_review, save_seed_result,
 )
-from cosmos_predict1.diffusion.inference.composite_occlusion import apply_missing_object_masks, predict_missing_masks
+from cosmos_predict1.diffusion.inference.composite_occlusion import apply_missing_object_masks
 from cosmos_predict1.diffusion.inference.composite_seed import build_image_space_seed
 
 
@@ -167,16 +167,9 @@ class Gen3cCompositePipeline:
         error = None
         if is_writer:
             try:
-                review_dir.mkdir(exist_ok=True)
-                frame_paths = []
-
-                def save_frame(*args):
-                    frame_paths.append(save_occlusion_object(review_dir, *args))
-
-                missing, boundary = predict_missing_masks(
-                    composite, poses, intrinsics, start, predictor, boundary, save_frame,
+                missing, boundary = predict_and_save_occlusion(
+                    composite, poses, intrinsics, start, predictor, boundary, review_dir, fps=fps,
                 )
-                save_occlusion_previews(frame_paths, fps=fps)
             except Exception as exc:
                 error = exc
         else:

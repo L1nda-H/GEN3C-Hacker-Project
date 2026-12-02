@@ -13,7 +13,7 @@ import sys
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.composite_examples.sdamodal import sdamodal_arguments
+from scripts.composite_examples.sdamodal import preview_sdamodal, sdamodal_arguments
 
 
 class Tee:
@@ -42,6 +42,7 @@ def parse_args():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--prepare-only', action='store_true', help='Prepare sources and CPU previews')
     mode.add_argument('--generate-only', action='store_true', help='Generate from an already prepared scene')
+    mode.add_argument('--sdamodal-only', action='store_true', help='Save SDAmodal masks and skip GEN3C generation')
     parser.add_argument('--output-dir', type=Path, default=os.environ.get('OUTPUT_DIR'),
                         help='Output directory; defaults to a new timestamped directory')
     parser.add_argument('--camera-path', type=Path, help='Timed w2c poses JSON; defaults to trajectories/creature.json')
@@ -49,18 +50,19 @@ def parse_args():
     return args
 
 
-def preflight(args):
+def preflight(args, *, needs_preparation):
     if not args.prepare_only:
         import torch
         if not torch.cuda.is_available():
-            raise RuntimeError('CUDA is required for diffusion; use --prepare-only on CPU')
+            raise RuntimeError('CUDA is required for SDAmodal and GEN3C; use --prepare-only on CPU')
+        sdamodal_arguments()
+    if not (args.prepare_only or args.sdamodal_only):
         checkpoint = Path(os.environ.get('CHECKPOINT_DIR', 'checkpoints')) / 'Gen3C-Cosmos-7B/model.pt'
         if not checkpoint.is_file():
             raise FileNotFoundError(f'Missing {checkpoint}; see docs/GCP_COMPOSITE_INFERENCE.md')
-        sdamodal_arguments()
         import megatron.core
         import transformer_engine.pytorch
-    if not args.generate_only:
+    if needs_preparation:
         for batch in ['batch_0008', 'batch_0002']:
             for name in ('rgb.mp4', 'depth.npz', 'mask.npz', 'camera.npz'):
                 path = Path('datasets/gen3c_examples') / batch / name
@@ -171,16 +173,21 @@ def main():
         os.environ.setdefault('CUDA_HOME', os.environ['CONDA_PREFIX'])
     if os.environ.get('REMOVE_BED_CAT', '1') not in ('0', '1'):
         raise ValueError('REMOVE_BED_CAT must be 0 or 1')
-    preflight(args)
     output_dir = (args.output_dir or Path('outputs') / f'{EXAMPLE}_{datetime.now():%Y%m%d_%H%M%S}').resolve()
     root = output_dir / EXAMPLE
+    reuse_scene = args.generate_only or (args.sdamodal_only and (root / 'inputs/scene_121.json').is_file())
+    preflight(args, needs_preparation=not reuse_scene)
     root.mkdir(parents=True, exist_ok=True)
     print(f'Outputs: {output_dir}', flush=True)
-    if not args.generate_only:
+    if not reuse_scene:
         with log_output(root / 'prepare.log'):
             prepare(args, root)
-    if not args.prepare_only:
-        generate(root, args.camera_path if args.generate_only else None)
+    trajectory_override = args.camera_path if reuse_scene else None
+    if args.sdamodal_only:
+        with log_output(root / 'sdamodal.log'):
+            preview_sdamodal(root, trajectory_override)
+    elif not args.prepare_only:
+        generate(root, trajectory_override)
     print(f'Completed {EXAMPLE}. Outputs: {output_dir}')
 
 
