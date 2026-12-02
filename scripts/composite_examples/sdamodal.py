@@ -12,15 +12,16 @@ def sdamodal_models():
     return checkpoint, dift_model
 
 
-def sdamodal_arguments():
+def sdamodal_arguments(*, filter_points_threshold=1.0):
     checkpoint, dift_model = sdamodal_models()
     return [
         '--sdamodal_checkpoint', str(checkpoint),
         '--sdamodal_dift_model', dift_model,
+        '--filter_points_threshold', str(filter_points_threshold),
     ]
 
 
-def preview_sdamodal(root, trajectory=None):
+def preview_sdamodal(root, trajectory=None, *, filter_points_threshold=1.0):
     import torch
 
     from cosmos_predict1.diffusion.inference.composite_review import predict_and_save_occlusion
@@ -33,7 +34,7 @@ def preview_sdamodal(root, trajectory=None):
         scene.target_w2cs = camera_path(scene.cameras()[0].shape[1], load_camera_path(trajectory))
     device = torch.device('cuda')
     poses, intrinsics = scene.cameras(device)
-    composite = build_composite_scene(scene, device=device)
+    composite = build_composite_scene(scene, device=device, filter_points_threshold=filter_points_threshold)
     checkpoint, dift_model = sdamodal_models()
     predictor = SDAmodalPredictor(checkpoint, device=device, dift_model=dift_model)
     directory = root / 'sdamodal_preview'

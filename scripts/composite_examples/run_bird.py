@@ -96,14 +96,14 @@ def prepare(scene_path, root, trajectory):
         export_previews(cache, preview_poses, preview_intrinsics, inputs)
 
 
-def generate(root):
+def generate(root, *, filter_points_threshold=1.0):
     if os.environ.get("CONDA_PREFIX"):
         os.environ.setdefault("CUDA_HOME", os.environ["CONDA_PREFIX"])
     subprocess.run([
         sys.executable, "-m", "cosmos_predict1.diffusion.inference.gen3c_composite",
         "--scene_spec", str(root / "inputs/scene_121.json"),
         "--checkpoint_dir", os.environ.get("CHECKPOINT_DIR", "checkpoints"),
-        *sdamodal_arguments(),
+        *sdamodal_arguments(filter_points_threshold=filter_points_threshold),
         "--prompt", "A red-winged blackbird among pink magnolia blossoms. The camera moves closer "
                     "and arcs around the bird, with blurred foreground petals partially obscuring it.",
         "--num_video_frames", "121", "--height", "704", "--width", "1280", "--fps", "24",
@@ -126,6 +126,8 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "outputs/bird_in_flowers/orbit",
                         help="Directory for the orbit scenes and previews")
     parser.add_argument("--camera-path", type=Path, help="Optional numeric camera path to use during preparation")
+    parser.add_argument("--filter-points-threshold", type=float, default=1.0,
+                        help="Depth continuity threshold for SDAmodal previews and generation (default: disabled)")
     args = parser.parse_args()
     os.environ.setdefault("OMP_NUM_THREADS", "4")
     root = args.output_dir.resolve()
@@ -135,7 +137,7 @@ def main():
             parser.error("Apply --camera-path with --prepare-only before generation")
         if not scene_ready:
             parser.error("Run with --prepare-only first")
-        generate(root)
+        generate(root, filter_points_threshold=args.filter_points_threshold)
         return
     if args.sdamodal_only:
         import torch
@@ -145,7 +147,7 @@ def main():
         sdamodal_models()
         if not scene_ready or args.camera_path is not None:
             prepare(args.scene_spec, root, args.camera_path)
-        preview_sdamodal(root)
+        preview_sdamodal(root, filter_points_threshold=args.filter_points_threshold)
         return
     prepare(args.scene_spec, root, args.camera_path)
 

@@ -1,4 +1,4 @@
-# Three composite GEN3C examples
+# Composite GEN3C examples
 
 Activate the configured GPU environment from
 [GCP_COMPOSITE_INFERENCE.md](../../docs/GCP_COMPOSITE_INFERENCE.md), then run:
@@ -6,20 +6,42 @@ Activate the configured GPU environment from
 ```bash
 conda activate cosmos-predict1
 export CUDA_HOME="$CONDA_PREFIX"
-python scripts/composite_examples/run_duck.py --output-dir outputs/duck_example
-python scripts/composite_examples/run_cat.py --output-dir outputs/cat_example
-python scripts/composite_examples/run_creature.py --output-dir outputs/creature_example
+python scripts/composite_examples/run_duck.py \
+  --filter-points-threshold 0.05 --output-dir outputs/duck_example
+python scripts/composite_examples/run_cat.py \
+  --filter-points-threshold 0.05 --output-dir outputs/cat_example
+python scripts/composite_examples/run_creature.py \
+  --filter-points-threshold 0.05 --output-dir outputs/creature_example
 ```
 
-Each script owns its example's preparation and generation pipeline. They accept
-`--prepare-only`, `--generate-only`, `--sdamodal-only`, and `--output-dir`. For example:
+Bird starts from an existing bird composite scene from the
+[MVP driver](../evaluate_real_cache_mvp.py). Set `--scene-spec` to that scene's JSON.
+Prepare the camera path once, then generate with filtering enabled.
+
+```bash
+python scripts/composite_examples/run_bird.py --prepare-only \
+  --scene-spec outputs/bird_in_flowers/scene.json \
+  --camera-path scripts/composite_examples/trajectories/bird_front.json \
+  --output-dir outputs/bird_in_flowers/orbit
+python scripts/composite_examples/run_bird.py --generate-only \
+  --filter-points-threshold 0.05 --output-dir outputs/bird_in_flowers/orbit
+```
+
+`--filter-points-threshold 0.05` enables the original GEN3C single-image depth
+filter. It rejects source points whose 5 × 5 depth range reaches 5% of the local
+mean. Smaller values reject more points. The default `1.0` disables filtering.
+The flag applies to generation and SDAmodal previews. You can reuse prepared
+scenes when changing it. CPU preparation previews use the original geometry.
+
+All four runners accept `--prepare-only`, `--generate-only`, `--sdamodal-only`,
+and `--output-dir`. For example:
 
 ```bash
 .venv/bin/python scripts/composite_examples/run_duck.py \
   --prepare-only --output-dir outputs/duck_example
 ```
 
-Each Python script runs SAM segmentation, labeled source/cache persistence,
+Duck, Cat, and Creature run SAM segmentation, labeled source/cache persistence,
 placement, 24-frame CPU previews, conversion to a 121-camera trajectory at
 704 × 1280, and GEN3C diffusion for its example. They use the existing
 [MVP driver](../evaluate_real_cache_mvp.py) and follow
@@ -29,7 +51,7 @@ checkpoints to be installed already. Each uses all four offload flags and disabl
 guardrails, matching the GCP guide's inference command. Downloads and environment
 installation remain the setup steps in those guides.
 
-Generation in all three demos uses SDAmodal to mark predicted missing object
+Generation in all four demos uses SDAmodal to mark predicted missing object
 coverage as unknown in the GEN3C conditioning. Place the released checkpoint at
 `checkpoints/ckpt_SDAmodal.tar` or set `SDAMODAL_CHECKPOINT` to its path.
 DIFT defaults to `sd2-community/stable-diffusion-2-1`. Set `SDAMODAL_DIFT_MODEL`
@@ -41,14 +63,20 @@ Use `--sdamodal-only` to inspect the masks before GEN3C video generation.
 
 ```bash
 python scripts/composite_examples/run_duck.py --sdamodal-only \
-  --output-dir outputs/duck_example
+  --filter-points-threshold 0.05 --output-dir outputs/duck_example
+python scripts/composite_examples/run_cat.py --sdamodal-only \
+  --filter-points-threshold 0.05 --output-dir outputs/cat_example
+python scripts/composite_examples/run_creature.py --sdamodal-only \
+  --filter-points-threshold 0.05 --output-dir outputs/creature_example
+python scripts/composite_examples/run_bird.py --sdamodal-only \
+  --filter-points-threshold 0.05 --output-dir outputs/bird_in_flowers/orbit
 ```
 
 This mode reuses a prepared scene when available, or prepares one on the first
 run. It accepts `--camera-path` and requires CUDA, SDAmodal, and DIFT. Look in
 `<output-dir>/<demo>/sdamodal_preview/` for per-object GIFs and full-resolution
-per-frame masks. Cyan shows observed object pixels. Orange shows predicted
-missing pixels.
+per-frame masks. Bird writes directly to `<output-dir>/sdamodal_preview/`.
+Cyan shows observed object pixels. Orange shows predicted missing pixels.
 
 | Case | Composition | Placement in 320 × 240 preview |
 | --- | --- | --- |
@@ -88,14 +116,14 @@ The boxes are defined near the top of that script and can also be overridden:
 
 ```bash
 CANDLE_BOX='163 94 240 218' CAMERA_REMOVE_BOX='139 164 186 226' \
-  python scripts/composite_examples/run_cat.py
+  python scripts/composite_examples/run_cat.py --filter-points-threshold 0.05
 ```
 
 `CANDLE_BOX` refers to `batch_0008`; `CAMERA_REMOVE_BOX` refers to `batch_0007`.
 Both use XYXY coordinates in the 320 × 240 source previews. Positive candle
 points inside `run_cat.py` help SAM include the flame and wide wax base.
 
-Each demo reads its own numeric camera trajectory:
+Duck, Cat, and Creature each read a bundled numeric camera trajectory:
 [`creature.json`](trajectories/creature.json), [`duck.json`](trajectories/duck.json),
 or [`cat.json`](trajectories/cat.json). These contain fixed absolute poses for
 each demo. Camera movement is independent of scene geometry;
@@ -113,7 +141,8 @@ three-quarter view, aimed at the placed object.
 Pass a different poses-only file with `--camera-path my_camera.json`. Preparation
 saves that JSON as `inputs/camera_path.json` and samples it for both the 24-frame
 preview and 121-frame generation scene. `--generate-only` uses saved scene matrices;
-adding `--camera-path` writes an override scene for that generation.
+adding `--camera-path` writes an override scene for that generation. For Bird,
+apply camera changes with `--prepare-only` before running `--generate-only`.
 To use a revised bundled path with an already prepared scene, pass
 `--camera-path scripts/composite_examples/trajectories/<demo>.json`.
 `CAMERA_DOLLY_FORWARD` and `CAMERA_DOLLY_SIDEWAYS` are no longer read.
@@ -126,7 +155,7 @@ For CPU preparation and later GPU generation in the same output directory:
 
 # On the GPU machine, in the configured GEN3C environment:
 python scripts/composite_examples/run_duck.py \
-  --generate-only --output-dir outputs/duck_example
+  --generate-only --filter-points-threshold 0.05 --output-dir outputs/duck_example
 ```
 
 Scene JSON stores absolute source artifact paths. If moving prepared outputs to
@@ -146,7 +175,7 @@ the script's `prepare()` function and prepare again for other placements.
 
 Outputs under the chosen directory:
 
-- `duck/duck.mp4`, `cat/cat.mp4`, `creature/creature.mp4`.
+- `duck/duck.mp4`, `cat/cat.mp4`, `creature/creature.mp4`, and `bird.mp4` for Bird.
 - Each case's `inputs/`: `object_labels.png`, `environment_labels.png`,
   `preview.gif`, `seed.png`, prepared source/label files, `scene.json`, and
   `scene_121.json`.

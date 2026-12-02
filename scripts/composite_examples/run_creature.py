@@ -46,6 +46,8 @@ def parse_args():
     parser.add_argument('--output-dir', type=Path, default=os.environ.get('OUTPUT_DIR'),
                         help='Output directory; defaults to a new timestamped directory')
     parser.add_argument('--camera-path', type=Path, help='Timed w2c poses JSON; defaults to trajectories/creature.json')
+    parser.add_argument('--filter-points-threshold', type=float, default=1.0,
+                        help='Depth continuity threshold for SDAmodal previews and generation (default: disabled)')
     args = parser.parse_args()
     return args
 
@@ -126,7 +128,7 @@ def prepare(args, root):
     scene.save(root / 'scene_121.json')
     print(f'Saved {root / "scene_121.json"}')
 
-def generate(root, trajectory=None):
+def generate(root, trajectory=None, *, filter_points_threshold=1.0):
     scene_path = root / 'inputs/scene_121.json'
     if not scene_path.is_file():
         raise FileNotFoundError(f'Missing {scene_path}; prepare this example first')
@@ -143,7 +145,7 @@ def generate(root, trajectory=None):
         sys.executable, '-m', 'cosmos_predict1.diffusion.inference.gen3c_composite',
         '--scene_spec', str(scene_path),
         '--checkpoint_dir', os.environ.get('CHECKPOINT_DIR', 'checkpoints'),
-        *sdamodal_arguments(),
+        *sdamodal_arguments(filter_points_threshold=filter_points_threshold),
         '--prompt', prompt, '--num_video_frames', '121', '--height', '704', '--width', '1280',
         '--fps', '24', '--guidance', os.environ.get('GUIDANCE', '1'),
         '--seed', os.environ.get('SEED', '1'), '--num_steps', os.environ.get('NUM_STEPS', '35'),
@@ -185,9 +187,9 @@ def main():
     trajectory_override = args.camera_path if reuse_scene else None
     if args.sdamodal_only:
         with log_output(root / 'sdamodal.log'):
-            preview_sdamodal(root, trajectory_override)
+            preview_sdamodal(root, trajectory_override, filter_points_threshold=args.filter_points_threshold)
     elif not args.prepare_only:
-        generate(root, trajectory_override)
+        generate(root, trajectory_override, filter_points_threshold=args.filter_points_threshold)
     print(f'Completed {EXAMPLE}. Outputs: {output_dir}')
 
 

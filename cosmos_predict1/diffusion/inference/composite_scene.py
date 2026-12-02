@@ -178,8 +178,10 @@ class SceneSpec:
         return cls(sources=sources, **data)
 
 
-def build_composite_scene(scene: SceneSpec, *, device='cpu'):
+def build_composite_scene(scene: SceneSpec, *, device='cpu', filter_points_threshold=1.0):
     """Validate persisted artifacts before constructing immutable static children."""
+    if not 0 < filter_points_threshold <= 1:
+        raise ValueError("filter_points_threshold must be in (0, 1], where 1 disables filtering")
     scene.validate()
     composite = Cache3D_Composite(image_size=tuple(scene.image_size))
     # Retain provenance from validated labels; review writers need not reload JSON.
@@ -197,7 +199,7 @@ def build_composite_scene(scene: SceneSpec, *, device='cpu'):
             obs.depth[None, None].float(), obs.w2c[None].float(), obs.intrinsics[None].float(),
             mask=obs.geometry_mask[None],
         )
-        child = Cache3D_Base(**kwargs, device=device)
+        child = Cache3D_Base(**kwargs, device=device, filter_points_threshold=filter_points_threshold)
         composite.add_source(source.source_id, child, is_environment=source.source_id == scene.environment_source,
                              source_w2c=obs.w2c, source_intrinsics=obs.intrinsics)
         composite.set_selection(source.source_id, source.selected_ids)

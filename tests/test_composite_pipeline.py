@@ -495,9 +495,10 @@ class CompositePipelineTests(unittest.TestCase):
         args = SimpleNamespace(batch_input_path='batch.jsonl', negative_prompt=None,
                                video_save_folder=str(self.root / 'outputs'),
                                checkpoint_dir=str(self.root / 'checkpoints'), checkpoint_revision='abc123',
-                               num_video_frames=5, fps=24, height=self.h, width=self.w)
+                               num_video_frames=5, fps=24, height=self.h, width=self.w,
+                               filter_points_threshold=0.05)
         self.diffusion.generate.side_effect = [(v, 'final prompt') for v in self.segments * 2]
-        composite = build_composite_scene(self.scene)
+        composite = build_composite_scene(self.scene, filter_points_threshold=args.filter_points_threshold)
         io_module = SimpleNamespace(save_video=Mock())
         with patch.dict(sys.modules, {'cosmos_predict1.utils.io': io_module}), \
                 patch('cosmos_predict1.diffusion.inference.gen3c_composite.build_composite_scene',
@@ -506,7 +507,7 @@ class CompositePipelineTests(unittest.TestCase):
                 patch.object(composite, '_iter_render_inputs', wraps=composite._iter_render_inputs) as gather:
             _save_generations(args, self.diffusion, self.scene, 'cpu',
                               prompts=[{'prompt': 'first'}, {'prompt': 'second'}])
-        build.assert_called_once_with(self.scene, device='cpu')
+        build.assert_called_once_with(self.scene, device='cpu', filter_points_threshold=0.05)
         rebuild.assert_not_called()
         self.assertEqual(gather.call_count, 2)
         self.assertEqual(io_module.save_video.call_count, 2)

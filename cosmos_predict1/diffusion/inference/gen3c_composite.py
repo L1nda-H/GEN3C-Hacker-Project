@@ -19,6 +19,9 @@ def create_parser():
     for name in ('disable_prompt_upsampler', 'offload_prompt_upsampler', 'tokenizer_dir'):
         remove_argument(parser, name)
     parser.add_argument('--scene_spec', required=True, help='SceneSpec JSON')
+    parser.add_argument('--filter_points_threshold', type=float, default=1.0,
+                        help='Reject source points at depth discontinuities. Use 0.05 for the GEN3C filter '
+                             'or 1.0 to disable (default).')
     parser.add_argument('--seed_removal_mask', help='Optional source-resolution grayscale mask of already removed geometry')
     parser.add_argument('--seed_plane_depths', type=json.loads,
                         help='JSON object mapping source_id:instance_id to source-camera plane depth')
@@ -60,9 +63,12 @@ def demo(args, scene_spec=None):
     # Validate the seed before loading diffusion weights or initializing ranks.
     from cosmos_predict1.diffusion.inference.composite_seed import build_image_space_seed
     poses, intrinsics = scene.cameras()
-    build_image_space_seed(scene, build_composite_scene(scene), poses[0, 0], intrinsics[0, 0],
+    threshold = getattr(args, 'filter_points_threshold', 1.0)
+    composite = build_composite_scene(scene, filter_points_threshold=threshold)
+    build_image_space_seed(scene, composite, poses[0, 0], intrinsics[0, 0],
                            plane_depths=getattr(args, 'seed_plane_depths', None),
                            removal_mask=getattr(args, 'seed_removal_mask', None))
+    del composite
     from cosmos_predict1.diffusion.inference.gen3c_pipeline import Gen3cPipeline
     from cosmos_predict1.utils import misc
     from cosmos_predict1.utils.model_config import model_config_session
@@ -133,7 +139,9 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
     if is_writer:
         for source in scene.to_dict()['sources']:
             log.info(f'Composite source: {json.dumps(source)}')
-    composite = build_composite_scene(scene, device=device)
+    threshold = getattr(args, 'filter_points_threshold', 1.0)
+    settings['filter_points_threshold'] = threshold
+    composite = build_composite_scene(scene, device=device, filter_points_threshold=threshold)
     for index, entry in enumerate(prompts):
         prompt = entry.get('prompt')
         name = str(index) if args.batch_input_path else args.video_save_name
