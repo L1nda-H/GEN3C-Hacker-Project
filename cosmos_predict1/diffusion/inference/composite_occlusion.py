@@ -43,3 +43,12 @@ def apply_missing_object_masks(rendered, missing, environment_slot):
         if 'depth' in rendered:
             rendered['depth'][0, :, environment_slot].masked_fill_(cleared, 0.)
     return cleared
+
+
+def foreground_missing_mask(composite, poses, intrinsics, rendered, environment_slot):
+    """Compare the depth-edge mesh with conditioning owned by environment instance 0."""
+    environment = rendered['environment_winner']
+    if environment_slot is None or not environment.any():
+        return torch.zeros_like(environment)
+    depth = rendered['depth'][0, :, environment_slot].masked_fill(~environment, 0)
+    return composite.render_foreground_mask(poses, intrinsics, depth)

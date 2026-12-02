@@ -102,11 +102,12 @@ def save_occlusion_previews(frame_paths, *, fps):
                        append_images=frames[1:], duration=duration, loop=0)
 
 
-def save_occlusion_review(directory, start, rendered, missing, cleared):
+def save_occlusion_review(directory, start, rendered, missing, cleared, *, foreground=None):
     """Save post-suppression conditioning beside the original render."""
+    arrays = {} if foreground is None else {'foreground_missing': foreground.cpu().numpy()}
     np.savez_compressed(directory / f'occlusion_{start:06d}.npz',
                         **{name: value.cpu().numpy() for name, value in rendered.items()},
-                        missing=missing.cpu().numpy(), cleared=cleared.cpu().numpy())
+                        **arrays, missing=missing.cpu().numpy(), cleared=cleared.cpu().numpy())
 
 
 def predict_and_save_occlusion(composite, poses, intrinsics, start, predictor, boundary, directory, *, fps):

@@ -20,6 +20,53 @@ import numpy as np
 # Initialize Warp with CUDA
 wp.init()
 
+
+@wp.kernel
+def _foreground_hits(
+    mesh: wp.uint64,
+    origin: wp.array(dtype=wp.vec3),
+    directions: wp.array(dtype=wp.vec3),
+    limits: wp.array(dtype=wp.float32),
+    hits: wp.array(dtype=wp.bool),
+):
+    ray = wp.tid()
+    query = wp.mesh_query_ray(mesh, origin[0], directions[ray], limits[ray])
+    hits[ray] = query.result and query.t < limits[ray]
+
+
+def mesh_foreground_mask(vertices, faces, poses, intrinsics, environment_depth):
+    """Raycast only visible background pixels, with a camera-Z margin of 0.02."""
+    device = poses.device
+    result = torch.zeros_like(environment_depth, dtype=torch.bool)
+    vertices = vertices.to(device=device, dtype=torch.float32).contiguous()
+    indices = faces.to(device=device, dtype=torch.int32).flatten().contiguous()
+    stream = wp.stream_from_torch(torch.cuda.current_stream(device)) if device.type == 'cuda' else None
+    with wp.ScopedStream(stream):
+        mesh = wp.Mesh(points=wp.from_torch(vertices, dtype=wp.vec3), indices=wp.from_torch(indices))
+        for frame, (pose, intrinsic, depth) in enumerate(zip(poses, intrinsics, environment_depth)):
+            rows, cols = torch.where(depth > 0.02)
+            if not rows.numel():
+                continue
+            pixels = torch.stack((cols, rows, torch.ones_like(cols)), dim=1).float()
+            rays = pixels @ torch.linalg.inv(intrinsic).T
+            lengths = torch.linalg.vector_norm(rays, dim=1)
+            rotation = pose[:3, :3]
+            directions = ((rays / lengths[:, None]) @ rotation).contiguous()
+            origin = (-pose[:3, 3] @ rotation)[None].contiguous()
+            limits = (depth[rows, cols] - 0.02) * lengths
+            hits = torch.empty_like(limits, dtype=torch.bool)
+            wp.launch(
+                _foreground_hits, dim=rows.numel(),
+                inputs=[mesh.id, wp.from_torch(origin, dtype=wp.vec3),
+                        wp.from_torch(directions, dtype=wp.vec3), wp.from_torch(limits)],
+                outputs=[wp.from_torch(hits)], device=str(device), stream=stream,
+            )
+            result[frame, rows, cols] = hits
+        if stream is not None:
+            wp.synchronize_stream(stream)
+    return result
+
+
 @wp.kernel
 def ray_triangle_intersection_kernel(
     ray_origins: wp.array2d(dtype=wp.float32),      # (H*W, 3)

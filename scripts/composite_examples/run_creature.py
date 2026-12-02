@@ -13,7 +13,7 @@ import sys
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.composite_examples.sdamodal import preview_sdamodal, sdamodal_arguments
+from scripts.composite_examples.sdamodal import add_mask_options, preview_sdamodal, sdamodal_arguments
 
 
 class Tee:
@@ -42,12 +42,11 @@ def parse_args():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--prepare-only', action='store_true', help='Prepare sources and CPU previews')
     mode.add_argument('--generate-only', action='store_true', help='Generate from an already prepared scene')
-    mode.add_argument('--sdamodal-only', action='store_true', help='Save SDAmodal masks and skip GEN3C generation')
+    mode.add_argument('--sdamodal-only', '--mask-only', action='store_true', help='Save masks without GEN3C generation')
     parser.add_argument('--output-dir', type=Path, default=os.environ.get('OUTPUT_DIR'),
                         help='Output directory; defaults to a new timestamped directory')
     parser.add_argument('--camera-path', type=Path, help='Timed w2c poses JSON; defaults to trajectories/creature.json')
-    parser.add_argument('--filter-points-threshold', type=float, default=1.0,
-                        help='Depth continuity threshold for SDAmodal previews and generation (default: disabled)')
+    add_mask_options(parser)
     args = parser.parse_args()
     return args
 
@@ -57,7 +56,7 @@ def preflight(args, *, needs_preparation):
         import torch
         if not torch.cuda.is_available():
             raise RuntimeError('CUDA is required for SDAmodal and GEN3C; use --prepare-only on CPU')
-        sdamodal_arguments()
+        sdamodal_arguments(foreground_masking=args.foreground_masking)
     if not (args.prepare_only or args.sdamodal_only):
         checkpoint = Path(os.environ.get('CHECKPOINT_DIR', 'checkpoints')) / 'Gen3C-Cosmos-7B/model.pt'
         if not checkpoint.is_file():
@@ -128,7 +127,7 @@ def prepare(args, root):
     scene.save(root / 'scene_121.json')
     print(f'Saved {root / "scene_121.json"}')
 
-def generate(root, trajectory=None, *, filter_points_threshold=1.0):
+def generate(root, trajectory=None, *, filter_points_threshold=1.0, foreground_masking=False):
     scene_path = root / 'inputs/scene_121.json'
     if not scene_path.is_file():
         raise FileNotFoundError(f'Missing {scene_path}; prepare this example first')
@@ -145,7 +144,8 @@ def generate(root, trajectory=None, *, filter_points_threshold=1.0):
         sys.executable, '-m', 'cosmos_predict1.diffusion.inference.gen3c_composite',
         '--scene_spec', str(scene_path),
         '--checkpoint_dir', os.environ.get('CHECKPOINT_DIR', 'checkpoints'),
-        *sdamodal_arguments(filter_points_threshold=filter_points_threshold),
+        *sdamodal_arguments(filter_points_threshold=filter_points_threshold,
+                           foreground_masking=foreground_masking),
         '--prompt', prompt, '--num_video_frames', '121', '--height', '704', '--width', '1280',
         '--fps', '24', '--guidance', os.environ.get('GUIDANCE', '1'),
         '--seed', os.environ.get('SEED', '1'), '--num_steps', os.environ.get('NUM_STEPS', '35'),
@@ -185,11 +185,13 @@ def main():
         with log_output(root / 'prepare.log'):
             prepare(args, root)
     trajectory_override = args.camera_path if reuse_scene else None
+    mask_options = dict(filter_points_threshold=args.filter_points_threshold,
+                        foreground_masking=args.foreground_masking)
     if args.sdamodal_only:
         with log_output(root / 'sdamodal.log'):
-            preview_sdamodal(root, trajectory_override, filter_points_threshold=args.filter_points_threshold)
+            preview_sdamodal(root, trajectory_override, **mask_options)
     elif not args.prepare_only:
-        generate(root, trajectory_override, filter_points_threshold=args.filter_points_threshold)
+        generate(root, trajectory_override, **mask_options)
     print(f'Completed {EXAMPLE}. Outputs: {output_dir}')
 
 

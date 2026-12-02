@@ -11,7 +11,9 @@ from cosmos_predict1.diffusion.inference.composite_review import save_manifest, 
 from cosmos_predict1.diffusion.inference.composite_review import (
     predict_and_save_occlusion, save_occlusion_review, save_seed_result,
 )
-from cosmos_predict1.diffusion.inference.composite_occlusion import apply_missing_object_masks
+from cosmos_predict1.diffusion.inference.composite_occlusion import (
+    apply_missing_object_masks, foreground_missing_mask,
+)
 from cosmos_predict1.diffusion.inference.composite_seed import build_image_space_seed
 
 
@@ -30,7 +32,7 @@ class Gen3cCompositePipeline:
     def generate(self, scene: SceneSpec, *, prompt, negative_prompt=None,
                  num_frames=None, device='cuda', review_dir,
                  generation_settings=None, prepared_composite=None, seed_plane_depths=None,
-                 seed_removal_mask=None, occlusion_predictor=None):
+                 seed_removal_mask=None, occlusion_predictor=None, foreground_masking=False):
         """Return normal pipeline output, or None if any chunk is guardrail-blocked.
 
         The first seed is always a complete image-space composite of source RGB.
@@ -89,12 +91,16 @@ class Gen3cCompositePipeline:
             if is_writer:
                 save_manifest(review_dir, manifest)
 
-        use_occlusion = occlusion_predictor is not None
+        use_occlusion = occlusion_predictor is not None or foreground_masking
         if use_occlusion and is_writer:
             manifest['occlusion'] = dict(
-                predictor=getattr(occlusion_predictor, 'metadata', {'name': type(occlusion_predictor).__name__}),
                 chunks=[],
             )
+            if occlusion_predictor is not None:
+                manifest['occlusion']['predictor'] = getattr(
+                    occlusion_predictor, 'metadata', {'name': type(occlusion_predictor).__name__})
+            if foreground_masking:
+                manifest['occlusion']['foreground_masking'] = True
         record()
         segments = []
         last_frame = None
@@ -113,25 +119,35 @@ class Gen3cCompositePipeline:
             render_options = {'include_environment_winner': True} if use_occlusion else {}
             for start in range(0, num_frames - 1, chunk_size - 1):
                 end = start + chunk_size
-                rendered = composite.render_conditioning(poses[:, start:end], intrinsics[:, start:end],
-                                                          start_frame_idx=start, include_depth=is_writer,
+                chunk_poses, chunk_intrinsics = poses[:, start:end], intrinsics[:, start:end]
+                rendered = composite.render_conditioning(chunk_poses, chunk_intrinsics,
+                                                          start_frame_idx=start,
+                                                          include_depth=is_writer or foreground_masking,
                                                           **render_options)
                 rgb, coverage = rendered['rgb'], rendered['coverage']
                 if is_writer:
                     save_render(review_dir, start, rendered)
                 if use_occlusion:
-                    missing, boundary = self._predict_missing(
-                        composite, poses[:, start:end], intrinsics[:, start:end], start, occlusion_predictor,
-                        boundary, review_dir / f'occlusion_objects_{start:06d}', is_writer, distributed,
-                        fps=settings.get('fps') or 24,
-                    )
+                    foreground = None
+                    if foreground_masking:
+                        foreground = foreground_missing_mask(
+                            composite, chunk_poses, chunk_intrinsics, rendered, environment_slot)
+                    missing = foreground
+                    if occlusion_predictor is not None:
+                        missing, boundary = self._predict_missing(
+                            composite, chunk_poses, chunk_intrinsics, start, occlusion_predictor,
+                            boundary, review_dir / f'occlusion_objects_{start:06d}', is_writer, distributed,
+                            fps=settings.get('fps') or 24,
+                        )
+                        if foreground is not None:
+                            missing |= foreground
                     cleared = apply_missing_object_masks(rendered, missing, environment_slot)
                     if is_writer:
-                        save_occlusion_review(review_dir, start, rendered, missing, cleared)
+                        save_occlusion_review(review_dir, start, rendered, missing, cleared, foreground=foreground)
                         manifest['occlusion']['chunks'].append(dict(
                             start=start, cleared_pixels=cleared.sum(dim=(1, 2)).tolist()))
                         record()
-                    del missing, cleared
+                    del missing, cleared, foreground
                 del rendered  # Release review depth before fusing RGB and coverage.
                 rgb, coverage = combine_visible_buffers(rgb, coverage)
                 if start == 0:

@@ -14,7 +14,7 @@ import torch
 from cosmos_predict1.diffusion.inference.cache_3d import Cache3D_Base
 from cosmos_predict1.diffusion.inference.camera_validation import validate_opencv_cameras
 from cosmos_predict1.diffusion.inference.forward_warp_utils_pytorch import (
-    adaptive_surface_winners, pixel_cell_winner_depth,
+    adaptive_surface_winners, pixel_cell_winner_depth, points_to_mesh, reliable_depth_mask_range_batch,
 )
 
 _CANDIDATE_BATCH_SIZE = 262144
@@ -107,6 +107,7 @@ class Cache3D_Composite:
         self._removed_environment_samples = None
         self._table_rgb_range = self.rgb_range
         self._source_cameras = {}
+        self._source_geometry_masks = {}
 
     def _invalidate_samples(self, source_id=None):
         if source_id is None:
@@ -221,13 +222,16 @@ class Cache3D_Composite:
             self.refresh_source(source_id)
         return cache
 
-    def add_source(self, source_id, cache, is_environment=False, *, source_w2c=None, source_intrinsics=None):
+    def add_source(self, source_id, cache, is_environment=False, *, source_w2c=None, source_intrinsics=None,
+                   source_geometry_mask=None):
         """Register unchanged child geometry; positive objects start unselected."""
         if not isinstance(source_id, str) or not source_id or source_id in self.sources:
             raise ValueError("Source IDs must be unique nonempty strings")
         if is_environment and self.environment_source_id is not None:
             raise ValueError("Exactly one source may supply the environment")
         self._validate_source(source_id, cache)
+        if source_geometry_mask is not None and source_geometry_mask.shape != cache.input_image.shape[-2:]:
+            raise ValueError("Source geometry mask must match the source image")
         if source_w2c is not None or source_intrinsics is not None:
             if (source_w2c is None or source_intrinsics is None
                     or source_w2c.shape != (4, 4) or source_intrinsics.shape != (3, 3)):
@@ -236,6 +240,8 @@ class Cache3D_Composite:
             intrinsic = source_intrinsics.detach().cpu().float().clone()
             validate_opencv_cameras(pose, intrinsic)
             self._source_cameras[source_id] = (pose, intrinsic)
+        if source_geometry_mask is not None:
+            self._source_geometry_masks[source_id] = source_geometry_mask.detach().cpu().bool().clone()
         self.sources[source_id] = cache
         self.selections[source_id] = frozenset({0} if is_environment else ())
         self.source_transforms[source_id] = self._identity()
@@ -572,6 +578,56 @@ class Cache3D_Composite:
         """
         return self._render(target_w2cs, target_intrinsics, start_frame_idx,
                             rgb=include_rgb, depth=True, diagnostics=True)
+
+    @torch.no_grad()
+    def render_foreground_mask(self, target_w2cs, target_intrinsics, environment_depth):
+        """Find environment pixels behind a temporary surface at source depth edges."""
+        from cosmos_predict1.diffusion.inference.ray_triangle_intersection_warp import mesh_foreground_mask
+
+        poses, intrinsics = self._target_cameras(target_w2cs, target_intrinsics, 0)
+        vertices, faces = [], []
+        vertex_count = 0
+        for source_id in self.conditioning_source_ids:
+            cache = self._source(source_id)
+            h, w = cache.input_image.shape[-2:]
+            points = cache.input_points.reshape(h, w, 3).float()
+            source_pose = self._source_cameras[source_id][0]
+            depth = points @ source_pose[2, :3] + source_pose[2, 3]
+            valid = self._source_geometry_masks.get(source_id, cache.input_mask.reshape(h, w).bool())
+            valid = valid & torch.isfinite(points).all(-1) & (depth > 0)
+            labels = cache.input_labels.reshape(h, w)
+            selected = self.selections[source_id]
+            if source_id == self.environment_source_id:
+                valid &= torch.isin(labels, torch.tensor(sorted(selected)))
+            boundary = ~reliable_depth_mask_range_batch(depth.masked_fill(~valid, 0)[None])[0, 0] & valid
+            for instance_id in sorted(selected):
+                instance = labels == instance_id
+                mesh_points, mesh_valid = points, valid
+                if source_id != self.environment_source_id:
+                    # The imported source's background does not belong to the
+                    # destination scene. Limit how far its depth edges extend.
+                    trusted = instance & valid & cache.input_mask.reshape(h, w).bool()
+                    if not trusted.any():
+                        continue
+                    rotation = source_pose[:3, :3]
+                    origin = -source_pose[:3, 3] @ rotation
+                    camera_points = (points[trusted] - origin) @ rotation.T
+                    low, high = torch.quantile(camera_points, points.new_tensor([0.05, 0.95]), dim=0)
+                    max_depth = high[2] + (high - low).max()
+                    mesh_valid = valid & (instance | (depth >= low[2]))
+                    scale = torch.where(~instance & mesh_valid, max_depth / depth.clamp_min(1e-8), 1.)
+                    mesh_points = origin + (points - origin) * scale.clamp_max(1)[..., None]
+                points_at_edge, triangles = points_to_mesh(mesh_points, boundary & instance, valid=mesh_valid)
+                if not triangles.numel():
+                    continue
+                transform = (self.source_transforms[source_id] @ self.object_transforms.get(
+                    (source_id, instance_id), self._identity())).float()
+                vertices.append(points_at_edge @ transform[:3, :3].T + transform[:3, 3])
+                faces.append(triangles + vertex_count)
+                vertex_count += len(points_at_edge)
+        if not faces:
+            return torch.zeros_like(environment_depth, dtype=torch.bool)
+        return mesh_foreground_mask(torch.cat(vertices), torch.cat(faces), poses, intrinsics, environment_depth)
 
     @torch.no_grad()
     def render_conditioning(self, target_w2cs, target_intrinsics, start_frame_idx=0, *, include_depth=False,

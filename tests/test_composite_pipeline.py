@@ -205,6 +205,21 @@ class CompositePipelineTests(unittest.TestCase):
             self.assertTrue((arrays['coverage'][:, :, 0, :, :, 3:] == 0).all())
             self.assertTrue((arrays['coverage'][:, :, 1, :, :, :3] == 0).all())
 
+    def test_foreground_mask_reaches_diffusion_without_a_predictor(self):
+        composite = build_composite_scene(self.scene)
+        expected = torch.zeros((3, self.h, self.w), dtype=torch.bool)
+        expected[:, :, 3] = True
+        with patch.object(composite, 'render_foreground_mask', return_value=expected):
+            self.generate(prepared_composite=composite, foreground_masking=True)
+
+        for call in self.diffusion.generate.call_args_list:
+            buffers = call.kwargs
+            self.assertFalse(buffers['rendered_warp_masks'][..., 3].bool().any())
+            self.assertTrue((buffers['rendered_warp_images'][..., 3] == -1).all())
+            self.assertTrue(buffers['rendered_warp_masks'][..., 4:].bool().all())
+        with np.load(self.review / 'occlusion_000000.npz') as review:
+            np.testing.assert_array_equal(review['foreground_missing'], expected.numpy())
+
     def test_review_depth_released_before_diffusion_and_conditioning_before_next_render(self):
         composite = build_composite_scene(self.scene)
         render = composite.render_conditioning

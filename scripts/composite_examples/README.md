@@ -51,7 +51,7 @@ checkpoints to be installed already. Each uses all four offload flags and disabl
 guardrails, matching the GCP guide's inference command. Downloads and environment
 installation remain the setup steps in those guides.
 
-Generation in all four demos uses SDAmodal to mark predicted missing object
+By default, generation in all four demos uses SDAmodal to mark predicted missing object
 coverage as unknown in the GEN3C conditioning. Place the released checkpoint at
 `checkpoints/ckpt_SDAmodal.tar` or set `SDAMODAL_CHECKPOINT` to its path.
 DIFT defaults to `sd2-community/stable-diffusion-2-1`. Set `SDAMODAL_DIFT_MODEL`
@@ -77,6 +77,11 @@ run. It accepts `--camera-path` and requires CUDA, SDAmodal, and DIFT. Look in
 `<output-dir>/<demo>/sdamodal_preview/` for per-object GIFs and full-resolution
 per-frame masks. Bird writes directly to `<output-dir>/sdamodal_preview/`.
 Cyan shows observed object pixels. Orange shows predicted missing pixels.
+
+Use `--foreground-masking` with `--generate-only` to clear environment coverage
+behind source depth edges, or with `--mask-only` to save the masks for inspection.
+All four runners accept this flag. It runs without SDAmodal or DIFT, and mask
+previews save `foreground_*.npz` under `occlusion_preview/` in the demo directory.
 
 | Case | Composition | Placement in 320 × 240 preview |
 | --- | --- | --- |

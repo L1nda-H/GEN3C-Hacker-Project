@@ -47,7 +47,7 @@ def _init_warp():
             print(f"Warp: ray_triangle_intersection_warp kernel loaded (local_rank {os.getenv('LOCAL_RANK')})")
 
 
-def points_to_mesh(points, mask, resolution=None):
+def points_to_mesh(points, mask, resolution=None, *, valid=None):
     """
     Convert a grid of 3D points to a triangle mesh based on mask.
     
@@ -55,6 +55,7 @@ def points_to_mesh(points, mask, resolution=None):
         points: Tensor of shape [H, W, 3] containing 3D points
         mask: Tensor of shape [H, W] containing binary mask
         resolution: Optional tuple (new_H, new_W) to resize to
+        valid: Optional [H,W] validity mask for mesh vertices
     
     Returns:
         vertices: Tensor of shape [N, 3] containing unique vertices
@@ -74,6 +75,9 @@ def points_to_mesh(points, mask, resolution=None):
         mask = mask.unsqueeze(0).unsqueeze(0).float()  # [1, 1, H, W]
         mask = F.interpolate(mask, size=(new_H, new_W), mode='nearest')
         mask = mask.squeeze(0).squeeze(0).bool()  # [new_H, new_W]
+        if valid is not None:
+            valid = F.interpolate(valid[None, None].float(), size=resolution, mode='bilinear',
+                                  align_corners=False)[0, 0] >= 1 - 1e-6
         
         H, W = new_H, new_W
     
@@ -89,6 +93,8 @@ def points_to_mesh(points, mask, resolution=None):
     
     # A patch is valid if any of its 4 vertices is in the mask
     valid_patches = mask_tl | mask_tr | mask_bl | mask_br  # [H-1, W-1]
+    if valid is not None:
+        valid_patches &= valid[:-1, :-1] & valid[:-1, 1:] & valid[1:, :-1] & valid[1:, 1:]
     
     # Get indices of valid patches
     valid_h, valid_w = torch.where(valid_patches)

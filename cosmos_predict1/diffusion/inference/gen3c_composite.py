@@ -26,6 +26,8 @@ def create_parser():
     parser.add_argument('--seed_plane_depths', type=json.loads,
                         help='JSON object mapping source_id:instance_id to source-camera plane depth')
     parser.add_argument('--sdamodal_checkpoint', type=Path, help='Enable amodal masking with this SDAmodal checkpoint')
+    parser.add_argument('--foreground_masking', '--foreground-masking', action='store_true',
+                        help='Clear environment coverage behind source depth edges')
     parser.add_argument('--sdamodal_dift_model', default='stabilityai/stable-diffusion-2-1',
                         help='DIFT model ID or local Diffusers model directory')
     parser.add_argument('--sdamodal_seed', type=int, default=0, help='Independent SDAmodal prediction seed')
@@ -153,6 +155,7 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
             seed_plane_depths=getattr(args, 'seed_plane_depths', None),
             seed_removal_mask=getattr(args, 'seed_removal_mask', None),
             occlusion_predictor=predictor,
+            foreground_masking=getattr(args, 'foreground_masking', False),
         )
         if output is None:
             log.critical('Guardrail blocked composite generation.')
