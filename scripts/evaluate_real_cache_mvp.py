@@ -93,6 +93,7 @@ def load_image_source(path, model, device):
         geometry_mask=prediction["mask"].bool().cpu(),
     )
     prepared = prepare_source({KEY: observation}, output_size=IMAGE_SIZE)
+    prepared.observations[KEY].rgb.clamp_(-1, 1)
     if not prepared.observations[KEY].geometry_mask.any():
         raise ValueError(f"MoGe found no valid geometry in {path}")
     return prepared
