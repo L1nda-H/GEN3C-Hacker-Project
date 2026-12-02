@@ -5,6 +5,45 @@ CPU. Preview the separate RGB/mask conditioning buffers, plus a joint-rendered
 reference and initial seed. No A100 or GEN3C diffusion checkpoint is required. Run all commands from
 the repository root. CPU segmentation may take time.
 
+## Try your own photos
+
+Activate the CPU environment and install SAM as described below. For photo
+input, install the pinned MoGe-2 inference dependencies in that environment:
+
+```bash
+python -m pip install "numpy==1.26.4" scipy matplotlib moderngl
+python -m pip install --no-deps \
+  "MoGe @ git+https://github.com/microsoft/MoGe.git@07444410f1e33f402353b99d6ccd26bd31e469e8" \
+  "utils3d @ git+https://github.com/EasternJournalist/utils3d.git@3fab839f0be9931dac7c8488eb0e1600c236e183"
+```
+
+The first photo run downloads `Ruicheng/moge-2-vits-normal`. A preview-only
+run needs neither the SAM checkpoint nor the example dataset. Pass one photo
+with `--environment-image` for a depth check, or two for a composite:
+
+```bash
+python -m scripts.evaluate_real_cache_mvp \
+  --environment-image /path/to/room.jpg --object-image /path/to/object.png \
+  --output-dir outputs/my_photos
+```
+
+Use the 320 × 240 `object_input.png` to get the object's box and
+`environment_input.png` to choose a destination base pixel.
+In the corresponding `*_input_depth.png` files, black means invalid and
+brighter valid pixels are farther away within that image.
+
+```bash
+python -m scripts.evaluate_real_cache_mvp \
+  --environment-image /path/to/room.jpg --object-image /path/to/object.png \
+  --box 80 40 220 200 --target-base 160 205 --object-height 80 \
+  --output-dir outputs/my_photos
+```
+
+Replace the example coordinates with yours. The composite run needs the SAM
+checkpoint below and writes `preview.gif` and `scene.json`. MoGe estimates
+depth and camera intrinsics per image. The composite still uses your chosen
+base pixel and height to establish placement across the two sources.
+
 ## 1. Activate the environment and install SAM
 
 These commands use the repository's existing CPU PyTorch environment.
