@@ -1,6 +1,7 @@
 """CLI for static object/environment composition using pretrained GEN3C."""
 
 import argparse
+from contextlib import closing, nullcontext
 import json
 from pathlib import Path
 import subprocess
@@ -26,14 +27,16 @@ def create_parser():
     parser.add_argument('--seed_plane_depths', type=json.loads,
                         help='JSON object mapping source_id:instance_id to source-camera plane depth')
     predictor = parser.add_mutually_exclusive_group()
-    predictor.add_argument('--sdamodal_checkpoint', type=Path, help='Enable amodal masking with this SDAmodal checkpoint')
+    predictor.add_argument('--pix2gestalt_checkpoint', '--pix2gestalt-checkpoint', type=Path,
+                           help='Enable amodal masking with this pix2gestalt checkpoint')
     predictor.add_argument('--outline_fill', '--outline-fill', action='store_true',
                            help='Mark enclosed gaps in isolated object renders as unknown')
     parser.add_argument('--foreground_masking', '--foreground-masking', action='store_true',
                         help='Clear environment coverage behind source depth edges')
-    parser.add_argument('--sdamodal_dift_model', default='stabilityai/stable-diffusion-2-1',
-                        help='DIFT model ID or local Diffusers model directory')
-    parser.add_argument('--sdamodal_seed', type=int, default=0, help='Independent SDAmodal prediction seed')
+    parser.add_argument('--pix2gestalt_seed', '--pix2gestalt-seed', type=int, default=0,
+                        help='Independent pix2gestalt prediction seed')
+    parser.add_argument('--pix2gestalt_steps', '--pix2gestalt-steps', type=int, default=50,
+                        help='pix2gestalt DDIM steps per object and frame (default: 50)')
     parser.add_argument('--checkpoint_revision', help='Immutable checkpoint revision; otherwise hash model.pt')
     return parser
 
@@ -135,15 +138,19 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
         settings['checkpoint_revision'] = 'sha256:' + file_sha256(
             Path(args.checkpoint_dir) / 'Gen3C-Cosmos-7B' / 'model.pt')
     predictor = None
+    predictor_context = nullcontext()
     if getattr(args, 'outline_fill', False):
         from cosmos_predict1.diffusion.inference.composite_occlusion import OutlineFillPredictor
 
         predictor = OutlineFillPredictor()
-    elif getattr(args, 'sdamodal_checkpoint', None) is not None:
-        from cosmos_predict1.diffusion.inference.sdamodal_predictor import SDAmodalPredictor
+    elif getattr(args, 'pix2gestalt_checkpoint', None) is not None:
+        from cosmos_predict1.diffusion.inference.pix2gestalt_predictor import Pix2GestaltPredictor
 
-        predictor = SDAmodalPredictor(args.sdamodal_checkpoint, device=device,
-                                      dift_model=args.sdamodal_dift_model, seed=args.sdamodal_seed)
+        predictor = Pix2GestaltPredictor(
+            args.pix2gestalt_checkpoint, device=device, seed=getattr(args, 'pix2gestalt_seed', 0),
+            steps=getattr(args, 'pix2gestalt_steps', 50),
+        )
+        predictor_context = closing(predictor)
     composite_pipeline = Gen3cCompositePipeline(pipeline)
     if is_writer:
         for source in scene.to_dict()['sources']:
@@ -151,34 +158,35 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
     threshold = getattr(args, 'filter_points_threshold', 1.0)
     settings['filter_points_threshold'] = threshold
     composite = build_composite_scene(scene, device=device, filter_points_threshold=threshold)
-    for index, entry in enumerate(prompts):
-        prompt = entry.get('prompt')
-        name = str(index) if args.batch_input_path else args.video_save_name
-        review_dir = output_dir / f'{name}_review'
-        output = composite_pipeline.generate(
-            scene, prompt=prompt, negative_prompt=args.negative_prompt, prepared_composite=composite,
-            num_frames=args.num_video_frames, device=device, review_dir=review_dir,
-            generation_settings=settings,
-            seed_plane_depths=getattr(args, 'seed_plane_depths', None),
-            seed_removal_mask=getattr(args, 'seed_removal_mask', None),
-            occlusion_predictor=predictor,
-            foreground_masking=getattr(args, 'foreground_masking', False),
-        )
-        if output is None:
-            log.critical('Guardrail blocked composite generation.')
-            continue
-        if not is_writer:
-            continue
-        video, final_prompt = output
-        video_path = output_dir / f'{name}.mp4'
-        save_video(video=video, fps=args.fps, H=args.height, W=args.width,
-                   video_save_quality=5, video_save_path=str(video_path))
-        (review_dir / 'prompt.txt').write_text(final_prompt or '')
-        manifest_path = review_dir / 'generation.json'
-        manifest = json.loads(manifest_path.read_text())
-        manifest.update(status='saved', final_video=str(video_path.resolve()))
-        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
-        log.info(f'Saved composite video to {video_path}; review artifacts in {review_dir}')
+    with predictor_context:
+        for index, entry in enumerate(prompts):
+            prompt = entry.get('prompt')
+            name = str(index) if args.batch_input_path else args.video_save_name
+            review_dir = output_dir / f'{name}_review'
+            output = composite_pipeline.generate(
+                scene, prompt=prompt, negative_prompt=args.negative_prompt, prepared_composite=composite,
+                num_frames=args.num_video_frames, device=device, review_dir=review_dir,
+                generation_settings=settings,
+                seed_plane_depths=getattr(args, 'seed_plane_depths', None),
+                seed_removal_mask=getattr(args, 'seed_removal_mask', None),
+                occlusion_predictor=predictor,
+                foreground_masking=getattr(args, 'foreground_masking', False),
+            )
+            if output is None:
+                log.critical('Guardrail blocked composite generation.')
+                continue
+            if not is_writer:
+                continue
+            video, final_prompt = output
+            video_path = output_dir / f'{name}.mp4'
+            save_video(video=video, fps=args.fps, H=args.height, W=args.width,
+                       video_save_quality=5, video_save_path=str(video_path))
+            (review_dir / 'prompt.txt').write_text(final_prompt or '')
+            manifest_path = review_dir / 'generation.json'
+            manifest = json.loads(manifest_path.read_text())
+            manifest.update(status='saved', final_video=str(video_path.resolve()))
+            manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+            log.info(f'Saved composite video to {video_path}; review artifacts in {review_dir}')
 
 
 if __name__ == '__main__':

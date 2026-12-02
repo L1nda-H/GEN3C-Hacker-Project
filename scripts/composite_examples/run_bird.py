@@ -13,7 +13,7 @@ import sys
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.composite_examples.sdamodal import add_mask_options, preview_sdamodal, sdamodal_arguments
+from scripts.composite_examples.occlusion import add_mask_options, preview_masks, mask_arguments
 
 
 def bird_camera_path(first_pose, bird_points):
@@ -103,7 +103,7 @@ def generate(root, *, filter_points_threshold=1.0, outline_fill=False, foregroun
         sys.executable, "-m", "cosmos_predict1.diffusion.inference.gen3c_composite",
         "--scene_spec", str(root / "inputs/scene_121.json"),
         "--checkpoint_dir", os.environ.get("CHECKPOINT_DIR", "checkpoints"),
-        *sdamodal_arguments(filter_points_threshold=filter_points_threshold, outline_fill=outline_fill,
+        *mask_arguments(filter_points_threshold=filter_points_threshold, outline_fill=outline_fill,
                            foreground_masking=foreground_masking),
         "--prompt", "A red-winged blackbird among pink magnolia blossoms. The camera moves closer "
                     "and arcs around the bird, with blurred foreground petals partially obscuring it.",
@@ -120,7 +120,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true", help="Save scenes and CPU previews (default)")
-    mode.add_argument("--sdamodal-only", "--mask-only", action="store_true", help="Preview masks on the 121-frame scene")
+    mode.add_argument("--pix2gestalt-only", "--mask-only", action="store_true", help="Preview masks on the 121-frame scene")
     mode.add_argument("--generate-only", action="store_true", help="Generate a video from the prepared 121-frame scene")
     parser.add_argument("--scene-spec", type=Path, default=REPO_ROOT / "outputs/bird_in_flowers/scene.json",
                         help="Scene JSON from evaluate_real_cache_mvp")
@@ -141,15 +141,15 @@ def main():
             parser.error("Run with --prepare-only first")
         generate(root, **mask_options)
         return
-    if args.sdamodal_only:
+    if args.pix2gestalt_only:
         import torch
 
         if not torch.cuda.is_available():
             parser.error("--mask-only requires CUDA")
-        sdamodal_arguments(**mask_options)
+        mask_arguments(**mask_options)
         if not scene_ready or args.camera_path is not None:
             prepare(args.scene_spec, root, args.camera_path)
-        preview_sdamodal(root, **mask_options)
+        preview_masks(root, **mask_options)
         return
     prepare(args.scene_spec, root, args.camera_path)
 

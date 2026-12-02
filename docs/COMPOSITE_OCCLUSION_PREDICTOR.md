@@ -17,9 +17,8 @@ For each target frame and selected object:
 1. Render the object independently at its placed position using the target camera.
    Render the environment separately using the same camera.
 2. Predict the object's full silhouette with a pretrained amodal segmentation
-   model. Supply the incomplete render, its coverage, and the original object
-   reference through a predictor adapter where supported. See
-   [SDAmodal integration](SDAMODAL_INTEGRATION.md) for that model's setup and preprocessing.
+   model. Pix2gestalt takes the incomplete target-view render and its coverage.
+   See [Pix2gestalt setup](PIX2GESTALT_INTEGRATION.md) for setup and preprocessing.
 3. Compute missing coverage: `missing = predicted_silhouette & ~object_coverage`.
    Ensure the predicted silhouette includes observed object coverage.
 4. Resolve visibility between observed surfaces using the existing shared depth

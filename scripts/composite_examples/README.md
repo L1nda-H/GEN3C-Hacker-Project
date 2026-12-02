@@ -30,10 +30,10 @@ python scripts/composite_examples/run_bird.py --generate-only \
 `--filter-points-threshold 0.05` enables the original GEN3C single-image depth
 filter. It rejects source points whose 5 × 5 depth range reaches 5% of the local
 mean. Smaller values reject more points. The default `1.0` disables filtering.
-The flag applies to generation and SDAmodal previews. You can reuse prepared
+The flag applies to generation and mask previews. You can reuse prepared
 scenes when changing it. CPU preparation previews use the original geometry.
 
-All four runners accept `--prepare-only`, `--generate-only`, `--sdamodal-only`,
+All four runners accept `--prepare-only`, `--generate-only`, `--mask-only`,
 and `--output-dir`. For example:
 
 ```bash
@@ -51,31 +51,29 @@ checkpoints to be installed already. Each uses all four offload flags and disabl
 guardrails, matching the GCP guide's inference command. Downloads and environment
 installation remain the setup steps in those guides.
 
-By default, generation in all four demos uses SDAmodal to mark predicted missing object
-coverage as unknown in the GEN3C conditioning. Place the released checkpoint at
-`checkpoints/ckpt_SDAmodal.tar` or set `SDAMODAL_CHECKPOINT` to its path.
-DIFT defaults to `sd2-community/stable-diffusion-2-1`. Set `SDAMODAL_DIFT_MODEL`
-to use a different model ID or a local Diffusers directory. CPU-only preparation
-can run without these weights.
-[SDAmodal setup](../../docs/SDAMODAL_INTEGRATION.md)
+By default, generation in all four demos uses pix2gestalt to mark predicted
+missing object coverage as unknown in the GEN3C conditioning. Set up the
+separate inference environment and checkpoint before running generation or
+mask previews. CPU preparation uses the existing setup.
+[Pix2gestalt setup](../../docs/PIX2GESTALT_INTEGRATION.md)
 
-Use `--sdamodal-only` to inspect the masks before GEN3C video generation.
+Use `--mask-only` to inspect the masks before GEN3C video generation.
 
 ```bash
-python scripts/composite_examples/run_duck.py --sdamodal-only \
+python scripts/composite_examples/run_duck.py --mask-only \
   --filter-points-threshold 0.05 --output-dir outputs/duck_example
-python scripts/composite_examples/run_cat.py --sdamodal-only \
+python scripts/composite_examples/run_cat.py --mask-only \
   --filter-points-threshold 0.05 --output-dir outputs/cat_example
-python scripts/composite_examples/run_creature.py --sdamodal-only \
+python scripts/composite_examples/run_creature.py --mask-only \
   --filter-points-threshold 0.05 --output-dir outputs/creature_example
-python scripts/composite_examples/run_bird.py --sdamodal-only \
+python scripts/composite_examples/run_bird.py --mask-only \
   --filter-points-threshold 0.05 --output-dir outputs/bird_in_flowers/orbit
 ```
 
 This mode reuses a prepared scene when available, or prepares one on the first
-run. It accepts `--camera-path` and requires CUDA, SDAmodal, and DIFT. Look in
-`<output-dir>/<demo>/sdamodal_preview/` for per-object GIFs and full-resolution
-per-frame masks. Bird writes directly to `<output-dir>/sdamodal_preview/`.
+run. It accepts `--camera-path` and requires CUDA for pix2gestalt. Look in
+`<output-dir>/<demo>/pix2gestalt_preview/` for per-object GIFs and full-resolution
+per-frame masks. Bird writes directly to `<output-dir>/pix2gestalt_preview/`.
 Cyan shows observed object pixels. Orange shows predicted missing pixels.
 
 To preview enclosed gaps from the isolated object render, use `--outline-fill`.
@@ -89,7 +87,7 @@ python scripts/composite_examples/run_duck.py --generate-only --outline-fill --f
   --filter-points-threshold 0.05 --output-dir outputs/duck_example
 ```
 
-Either flag selects a mode that runs without SDAmodal or DIFT. All four runners
+Either flag selects a mode that runs without pix2gestalt. All four runners
 accept both flags. The outline preview saves per-object GIFs under
 `occlusion_preview/` in the demo directory. The foreground preview saves
 `foreground_*.npz` masks there. Both methods mark target pixels as unknown for
