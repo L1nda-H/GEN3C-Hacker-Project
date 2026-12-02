@@ -4,7 +4,9 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
+from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
 
@@ -166,6 +168,35 @@ class RealCacheMVPTests(unittest.TestCase):
         self.assertTrue((self.root / 'environment_input.png').exists())
         self.assertTrue((self.root / 'object_input.png').exists())
         self.assertFalse((self.root / 'scene.json').exists())
+
+    def test_photo_inputs_use_estimated_geometry_in_composite(self):
+        photo = self.root / 'photo.png'
+        Image.new('RGB', (8, 6), 'red').save(photo)
+        valid = torch.ones(self.size, dtype=torch.bool)
+        valid[0, 0] = False
+        depth = torch.full(self.size, 2.)
+        depth[0, 1] = torch.inf
+        model = Mock()
+        model.to.return_value.eval.return_value = model
+        model.infer.return_value = dict(
+            depth=depth, mask=valid,
+            intrinsics=torch.tensor([[.5, 0, .5], [0, .5, .5], [0, 0, 1.]]),
+        )
+        moge = ModuleType('moge.model.v2')
+        moge.MoGeModel = Mock()
+        moge.MoGeModel.from_pretrained.return_value = model
+        with patch.dict(sys.modules, {'moge.model.v2': moge}):
+            scene = self.run_scene('--environment-image', str(photo), '--object-image', str(photo),
+                                   '--box', '1', '1', '3', '4', '--target-base', '6', '5',
+                                   '--object-height', '3')
+        self.load.assert_not_called()
+        moge.MoGeModel.from_pretrained.assert_called_once()
+        self.assertEqual(model.infer.call_count, 2)
+        expected_k = torch.tensor([[4., 0, 3.5], [0, 3., 2.5], [0, 0, 1.]])
+        torch.testing.assert_close(scene.cameras()[1][0, 0], expected_k)
+        with Image.open(self.root / 'environment_input_depth.png') as preview:
+            self.assertEqual(list(np.asarray(preview)[0, :3]), [0, 0, 32])
+        self.assertTrue((self.root / 'preview.gif').is_file())
 
     def test_invalid_boxes_and_saved_scene_removal_fail_before_loading_inputs(self):
         for args in (

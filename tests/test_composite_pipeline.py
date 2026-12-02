@@ -32,24 +32,41 @@ from cosmos_predict1.diffusion.inference.instance_segmentation import (
 
 
 class CompositePipelineTests(unittest.TestCase):
-    def test_lama_removal_reaches_diffusion_seed_but_not_warp_cache(self):
+    def test_removed_environment_object_masks_background_across_diffusion_chunks(self):
         import os
         from tests.test_lama_inpainting import checkpoint
-        original = self.prepared['room']
-        obs = original.observations[self.key]
-        mask = torch.zeros(self.h, self.w, dtype=torch.bool); mask[0, -1] = True
+        obs = self.prepared['room'].observations[self.key]
+        mask = torch.zeros(self.h, self.w, dtype=torch.bool)
+        mask[0, 3] = True
+        depth = obs.depth.clone()
+        depth[mask] = 1.
+        original = prepare_source({self.key: replace(obs, depth=depth)})
         segmented = SegmentedSource(original, {self.key: _segmented_observation(
-            self.key, obs, [InstanceProposal(mask, None, 1)], torch.ones_like(mask))})
+            self.key, original.observations[self.key], [InstanceProposal(mask, None, 1)], torch.ones_like(mask))})
         labeled = label_source(segmented, source_id='room')
+        save_prepared_source(self.root / 'room.npz', original)
         save_labeled_source(self.root / 'room_labels', labeled)
+        self.scene.sources[0].fingerprint = labeled.source_fingerprint
+        self.scene.target_w2cs[0, 1:, 0, 3] = 2.
         composite = build_composite_scene(self.scene)
         points = composite.sources['room'].input_points.clone()
         model = self.root / 'lama.pt'; checkpoint(model)
         with patch.dict(os.environ, GEN3C_LAMA_MODEL=str(model), GEN3C_LAMA_CACHE=str(self.root / 'cache')):
-            self.generate(prepared_composite=composite, seed_occlusion_policy='allow')
-        first = self.diffusion.generate.call_args_list[0].kwargs
-        torch.testing.assert_close(first['image_path'][0, :, 0, 0, -1], torch.full((3,), -.5))
-        self.assertEqual(float(first['rendered_warp_masks'][0, 0, :, 0, 0, -1].sum()), 0.)
+            self.generate(prepared_composite=composite)
+        first, second = [call.kwargs for call in self.diffusion.generate.call_args_list]
+        torch.testing.assert_close(first['image_path'][0, :, 0, 0, 3], torch.full((3,), -.5))
+        self.assertEqual(first['rendered_warp_masks'][0, 0, 0, 0, 0, 3].item(), 0.)
+        # The removed foreground moves two pixels; the background moves only one.
+        poses, intrinsics = self.scene.cameras()
+        raw = composite.render_diagnostics(poses[:, 1:2], intrinsics[:, 1:2])
+        self.assertEqual(raw['coverage'][0, 0, 0, 0, 0, 5].item(), 1.)
+        for call, frames in ((first, slice(1, None)), (second, slice(None))):
+            coverage = call['rendered_warp_masks'][0, frames, 0, 0]
+            rgb = call['rendered_warp_images'][0, frames, 0]
+            self.assertTrue((coverage[:, 0, 5] == 0).all())
+            self.assertTrue((rgb[:, :, 0, 5] == -1).all())
+            self.assertTrue((coverage[:, 1, 5] == 1).all())
+            torch.testing.assert_close(rgb[:, :, 0, 4], torch.tensor([1., -1., -1.]).expand(len(rgb), 3))
         torch.testing.assert_close(points, composite.sources['room'].input_points)
         metadata = json.loads((self.review / 'generation.json').read_text())['seed_metadata']
         self.assertEqual(metadata['inpainting']['method'], 'lama_torchscript')
@@ -204,6 +221,36 @@ class CompositePipelineTests(unittest.TestCase):
             self.assertEqual(arrays['rgb'].shape[2], 2)
             self.assertTrue((arrays['coverage'][:, :, 0, :, :, 3:] == 0).all())
             self.assertTrue((arrays['coverage'][:, :, 1, :, :, :3] == 0).all())
+
+    def test_amodal_masks_reach_fused_conditioning_and_reuse_overlap(self):
+        observed_shapes = []
+
+        def predict(_rgb, observed):
+            observed_shapes.append(observed.clone())
+            prediction = torch.zeros_like(observed)
+            prediction[:, 3] = True
+            return prediction
+
+        predictor = SimpleNamespace(predict=predict, metadata={'name': 'manual'})
+        self.generate(occlusion_predictor=predictor)
+        self.assertEqual(len(observed_shapes), 5)
+        self.assertTrue(all(mask[:, :3].all() and not mask[:, 3:].any() for mask in observed_shapes))
+        for call in self.diffusion.generate.call_args_list:
+            rgb = call.kwargs['rendered_warp_images']
+            coverage = call.kwargs['rendered_warp_masks']
+            self.assertEqual(tuple(coverage.shape), (1, 3, 1, 1, 4, 6))
+            self.assertTrue(coverage[..., :3].bool().all())
+            self.assertFalse(coverage[..., 3].bool().any())
+            self.assertTrue(coverage[..., 4:].bool().all())
+            self.assertTrue((rgb[..., 3] == -1).all())
+        manifest = json.loads((self.review / 'generation.json').read_text())
+        self.assertEqual(manifest['occlusion']['chunks'],
+                         [{'start': 0, 'cleared_pixels': [4, 4, 4]}, {'start': 2, 'cleared_pixels': [4, 4, 4]}])
+        with np.load(self.review / 'render_000000.npz') as before, \
+                np.load(self.review / 'occlusion_000000.npz') as after:
+            self.assertTrue(before['coverage'][0, :, 1, 0, :, 3].all())
+            self.assertFalse(after['coverage'][0, :, 1, 0, :, 3].any())
+            np.testing.assert_array_equal(before['rgb'][:, :, 0], after['rgb'][:, :, 0])
 
     def test_foreground_mask_reaches_diffusion_without_a_predictor(self):
         composite = build_composite_scene(self.scene)

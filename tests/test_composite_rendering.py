@@ -7,6 +7,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from cosmos_predict1.diffusion.inference.cache_3d import Cache3D_Base
+from cosmos_predict1.diffusion.inference.composite_occlusion import apply_missing_object_masks
 from cosmos_predict1.diffusion.inference.cache3d_composite import Cache3D_Composite, combine_visible_buffers
 from cosmos_predict1.diffusion.inference.instance_labeling import ObjectRegistry
 
@@ -81,6 +82,40 @@ class RenderingTests(unittest.TestCase):
         self.assertEqual(moved['depth'][0, 0, 0, 0, 0], 2)
         self.assertEqual(moved['depth'][0, 0, 0, 0, 1], 1)
         self.assertEqual(moved['depth'][0, 0, 1, 0, 0], 0)
+
+    def test_independent_object_render_and_environment_instance_ownership(self):
+        room = source('room', [[0, 0, 1], [0, 0, 2], [2, 0, 1]], ids=[0, 1, 2])
+        scene = composite(room)
+        scene.set_selection('room', [0, 1, 2])
+        target = cameras()
+        objects = list(scene.iter_object_renders(*target, start_frame_idx=7))
+        self.assertEqual([item[:3] for item in objects], [('room', 1, 7), ('room', 2, 7)])
+        self.assertTrue(objects[0][4][0, 0, 0])
+        self.assertTrue(objects[1][4][0, 0, 2])
+
+        render = scene.render_conditioning(*target, include_environment_winner=True)
+        self.assertTrue(render['environment_winner'][0, 0, 0])
+        self.assertFalse(render['environment_winner'][0, 0, 2])
+        cleared = apply_missing_object_masks(render, torch.ones_like(render['environment_winner']), 0)
+        self.assertEqual(cleared.sum().item(), 1)
+        self.assertEqual(render['coverage'][0, 0, 0, 0, 0, 0], 0)
+        self.assertEqual(render['coverage'][0, 0, 0, 0, 0, 2], 1)
+
+    def test_removed_environment_surface_masks_only_background_behind_it(self):
+        room = source('room', [[0, 0, 2], [2, 0, 2], [4, 0, 2],
+                               [0, 0, 4], [1, 0, 1], [8, 0, 4]], ids=[1, 1, 1, 0, 0, 0])
+        replacement = source('replacement', [[6, 0, 3]], ids=[1])
+        scene = composite(room, replacement)
+        render = scene.render_conditioning(*cameras(), include_depth=True, include_environment_winner=True)
+        torch.testing.assert_close(render['coverage'][0, 0, :, 0, 0, :3],
+                                   torch.tensor([[0., 0., 1.], [0., 1., 0.]]))
+        torch.testing.assert_close(render['depth'][0, 0, :, 0, :3],
+                                   torch.tensor([[0., 0., 3.], [0., 1., 0.]]))
+        torch.testing.assert_close(render['environment_winner'][0, 0, :3], torch.tensor([False, True, False]))
+
+        scene.set_selection('room', [0, 1])
+        restored = scene.render_conditioning(*cameras())
+        self.assertTrue(restored['coverage'][0, 0, 1, 0, 0, 0])
 
     def assert_conditioning_matches_joint(self, scene, target):
         with patch.object(scene, '_resolve_visibility', wraps=scene._resolve_visibility) as resolve:

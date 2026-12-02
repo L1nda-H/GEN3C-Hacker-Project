@@ -75,12 +75,10 @@ class CompositeSeedTests(unittest.TestCase):
         torch.testing.assert_close(before.rgb, after.rgb)
         np.testing.assert_array_equal(before.diagnostics['ownership'], after.diagnostics['ownership'])
 
-    def test_uncertain_occlusion_is_explicit_and_saved(self):
+    def test_uncertain_occlusion_is_saved(self):
         f = self.fixture()
         f[1].sources['room'].input_mask[..., 3, 3] = False
-        with self.assertRaisesRegex(ValueError, 'Uncertain environment occlusion'):
-            self.build(f)
-        result = self.build(f, occlusion_policy='allow')
+        result = self.build(f)
         self.assertGreater(result.metadata['uncertain_pixels'], 0)
         self.assertTrue(result.diagnostics['uncertainty'][3, 3])
 
@@ -170,15 +168,13 @@ class CompositeSeedTests(unittest.TestCase):
             torch.testing.assert_close(before[key], after[key])
         torch.testing.assert_close(source_rgb, composite.sources['room'].input_image)
 
-    def test_insert_over_synthesized_background_requires_explicit_occlusion_policy(self):
+    def test_insert_over_synthesized_background_records_uncertainty(self):
         fixture = self.removal_fixture()
         fixture[1].set_selection('object', [1])
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'lama.pt'; checkpoint(path)
             with patch.dict(os.environ, GEN3C_LAMA_MODEL=str(path), GEN3C_LAMA_CACHE=temporary):
-                with self.assertRaisesRegex(ValueError, 'Uncertain environment occlusion'):
-                    self.build(fixture)
-                result = self.build(fixture, occlusion_policy='allow')
+                result = self.build(fixture)
         self.assertTrue(result.diagnostics['background_synthesized'][3, 3])
         self.assertTrue(result.diagnostics['uncertainty'][3, 3])
         self.assertFalse(result.diagnostics['synthesized'][3, 3])
