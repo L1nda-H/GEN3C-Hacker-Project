@@ -19,7 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from cosmos_predict1.diffusion.inference.cache3d_composite import combine_visible_buffers
 from cosmos_predict1.diffusion.inference.composite_review import save_render, save_seed
@@ -67,6 +67,48 @@ def load_source(batch):
         rgb, depth, intrinsics, torch.eye(4), geometry_mask=valid,
     )
     return prepare_source({KEY: observation}, output_size=IMAGE_SIZE)
+
+
+def load_image_source(path, model, device):
+    with Image.open(path) as image:
+        rgb = torch.from_numpy(np.array(ImageOps.exif_transpose(image).convert("RGB")))
+    rgb = rgb.permute(2, 0, 1).float() / 255
+    h, w = rgb.shape[-2:]
+    # Keep the photo's aspect ratio for camera estimation and bound output memory.
+    if max(h, w) > 1280:
+        size = tuple(max(1, round(dim * 1280 / max(h, w))) for dim in (h, w))
+        rgb = torch.nn.functional.interpolate(
+            rgb[None], size=size, mode="bilinear", align_corners=False, antialias=True,
+        )[0]
+        h, w = size
+    print(f"Estimating depth for {path} on {device}", flush=True)
+    prediction = model.infer(rgb.to(device), use_fp16=device == "cuda")
+    intrinsics = prediction["intrinsics"].float().cpu().clone()
+    # Convert MoGe normalized UV centers to integer OpenCV pixel centers.
+    intrinsics[0] *= w
+    intrinsics[1] *= h
+    intrinsics[:2, 2] -= 0.5
+    observation = SourceObservation(
+        rgb * 2 - 1, prediction["depth"].float().cpu(), intrinsics, torch.eye(4),
+        geometry_mask=prediction["mask"].bool().cpu(),
+    )
+    prepared = prepare_source({KEY: observation}, output_size=IMAGE_SIZE)
+    if not prepared.observations[KEY].geometry_mask.any():
+        raise ValueError(f"MoGe found no valid geometry in {path}")
+    return prepared
+
+
+def save_input_preview(root, name, observation):
+    rgb_image(observation.rgb).save(root / f"{name}_input.png")
+    valid = observation.geometry_mask.numpy()
+    depth = observation.depth.numpy()
+    grayscale = np.zeros(valid.shape, dtype=np.uint8)
+    if valid.any():
+        low, high = np.percentile(depth[valid], (2, 98))
+        grayscale[valid] = 32 + (223 * np.clip(
+            (depth[valid] - low) / max(high - low, 1e-8), 0, 1,
+        )).astype(np.uint8)
+    Image.fromarray(grayscale).save(root / f"{name}_input_depth.png")
 
 
 def rgb_image(rgb):
@@ -169,10 +211,13 @@ def export_previews(cache, poses, intrinsics, root):
 @torch.inference_mode()
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--environment-batch", default="batch_0004",
-                        help="Environment batch under datasets/gen3c_examples (default: batch_0004)")
-    parser.add_argument("--object-batch", default="batch_0008",
-                        help="Object batch under datasets/gen3c_examples (default: batch_0008)")
+    environment_input = parser.add_mutually_exclusive_group()
+    environment_input.add_argument("--environment-batch", default="batch_0004",
+                                   help="Environment batch under datasets/gen3c_examples (default: batch_0004)")
+    environment_input.add_argument("--environment-image", type=Path, help="Environment photo with MoGe-2 depth")
+    object_input = parser.add_mutually_exclusive_group()
+    object_input.add_argument("--object-batch", help="Object batch under datasets/gen3c_examples (default: batch_0008)")
+    object_input.add_argument("--object-image", type=Path, help="Object source photo with MoGe-2 depth")
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--box", nargs=4, type=float, metavar=("X1", "Y1", "X2", "Y2"),
                         help="Segment and import an object from object_input.png (optional)")
@@ -200,6 +245,8 @@ def main(argv=None):
         parser.error("--object-depth-multiplier requires --box or --scene-spec")
     root = args.output_dir.resolve()
     if args.scene_spec is not None:
+        if args.environment_image is not None or args.object_image is not None:
+            parser.error("--scene-spec reuses saved sources and cannot be combined with image inputs")
         if args.remove_environment_box:
             parser.error("--scene-spec cannot be combined with --remove-environment-box; saved labels are reused")
         scene = SceneSpec.load(args.scene_spec)
@@ -225,11 +272,27 @@ def main(argv=None):
     root.mkdir(parents=True, exist_ok=True)
 
     preview_only = args.box is None and not args.remove_environment_box
-    sources = {"environment": load_source(args.environment_batch)}
-    if args.box is not None or preview_only:
-        sources["object"] = load_source(args.object_batch)
+    source_inputs = {"environment": (args.environment_image, args.environment_batch)}
+    if args.box is not None or (preview_only and (
+            args.object_image is not None or args.object_batch is not None or args.environment_image is None)):
+        source_inputs["object"] = (args.object_image, args.object_batch or "batch_0008")
+    if args.object_image is not None and "object" not in source_inputs:
+        parser.error("--object-image requires --box when removing environment objects")
+    model = None
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if any(image is not None for image, _ in source_inputs.values()):
+        try:
+            from moge.model.v2 import MoGeModel
+        except ImportError as exc:
+            raise RuntimeError("Image inputs require MoGe-2. See docs/REAL_CACHE_MVP_EVALUATION.md") from exc
+        model = MoGeModel.from_pretrained("Ruicheng/moge-2-vits-normal").to(device).eval()
+    sources = {
+        name: load_image_source(image, model, device) if image is not None else load_source(batch)
+        for name, (image, batch) in source_inputs.items()
+    }
+    del model
     for name, prepared in sources.items():
-        rgb_image(prepared.observations[KEY].rgb).save(root / f"{name}_input.png")
+        save_input_preview(root, name, prepared.observations[KEY])
     if preview_only:
         print(f"Inspect input previews in {root}; rerun with --box X1 Y1 X2 Y2 to import, "
               "--remove-environment-box X1 Y1 X2 Y2 to remove, or both")
