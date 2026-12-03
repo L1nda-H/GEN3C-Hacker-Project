@@ -1,8 +1,13 @@
 """Masks for unknown object coverage in composite conditioning."""
 
+import json
+from pathlib import Path
+
 import cv2
 import numpy as np
 import torch
+
+from cosmos_predict1.diffusion.inference.instance_segmentation import file_sha256
 
 
 class OutlineFillPredictor:
@@ -23,11 +28,37 @@ class OutlineFillPredictor:
         return torch.from_numpy(silhouette).to(observed_coverage.device)
 
 
+class SV3DMaskPredictor:
+    """Use cached SV3D silhouettes, including frames without observed pixels."""
+
+    def __init__(self, directory, scene, *, backface_culling, filter_points_threshold):
+        directory = Path(directory).resolve()
+        plan = json.loads((directory / 'plan.json').read_text())
+        alignment = json.loads((directory / 'alignment.json').read_text())
+        if plan['scene'] != scene.to_dict():
+            raise ValueError('SV3D masks were aligned to a different scene or camera path')
+        source = next(entry for entry in scene.sources if entry.source_id == plan['source'])
+        if plan['labels_sha256'] != file_sha256(Path(source.labels_path).with_suffix('.json')):
+            raise ValueError('SV3D masks were aligned to an older object label revision')
+        if alignment != dict(backface_culling=backface_culling, filter_points_threshold=filter_points_threshold):
+            raise ValueError('Use the same backface culling and depth filter settings as the SV3D alignment run')
+        self.object_key = plan['source'], plan['instance']
+        self.directory = directory / 'aligned'
+        self.metadata = dict(name='sv3d_p', directory=str(directory), source=plan['source'], instance=plan['instance'])
+
+    def predict_frame(self, source, instance, frame, observed):
+        if frame == 0 or (source, instance) != self.object_key:
+            return observed
+        with np.load(self.directory / f'{frame:06d}_object.npz', allow_pickle=False) as arrays:
+            return torch.from_numpy(arrays['silhouette'])
+
+
 def predict_missing_masks(composite, poses, intrinsics, start, predictor, boundary, review=None):
     """Union missing pixels by frame and retain one frame of predictions for the overlap."""
     frames = poses.shape[1]
     union = torch.zeros((frames, *composite.image_size), dtype=torch.bool, device=poses.device)
     next_boundary = {}
+    predict_frame = getattr(predictor, 'predict_frame', None)
     for source, instance, first, rgb, coverage in composite.iter_object_renders(poses, intrinsics, start):
         key = source, instance
         for index, (image, mask) in enumerate(zip(rgb, coverage)):
@@ -36,8 +67,9 @@ def predict_missing_masks(composite, poses, intrinsics, start, predictor, bounda
             observed = mask.bool()
             if offset == 0 and key in boundary:
                 silhouette = boundary[key].to(device=observed.device)
-            elif observed.any():
-                prediction = predictor.predict(image, observed)
+            elif predict_frame is not None or observed.any():
+                prediction = (predictor.predict(image, observed) if predict_frame is None
+                              else predict_frame(source, instance, frame, observed))
                 if not isinstance(prediction, torch.Tensor) or prediction.shape != observed.shape:
                     raise ValueError("Amodal predictor must return a tensor with target shape [H,W]")
                 if prediction.dtype != torch.bool:

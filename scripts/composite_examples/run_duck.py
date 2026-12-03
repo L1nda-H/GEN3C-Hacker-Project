@@ -47,7 +47,10 @@ def parse_args():
                         help='Output directory; defaults to a new timestamped directory')
     parser.add_argument('--camera-path', type=Path, help='Timed w2c poses JSON; defaults to trajectories/duck.json')
     add_mask_options(parser)
+    parser.add_argument('--sv3d-mask-dir', type=Path, help='Use aligned SV3D masks with --generate-only')
     args = parser.parse_args()
+    if args.sv3d_mask_dir is not None and (not args.generate_only or args.outline_fill):
+        parser.error('--sv3d-mask-dir requires --generate-only and cannot be combined with --outline-fill')
     return args
 
 
@@ -56,7 +59,8 @@ def preflight(args, *, needs_preparation):
         import torch
         if not torch.cuda.is_available():
             raise RuntimeError('CUDA is required for mask previews and GEN3C; use --prepare-only on CPU')
-        mask_arguments(outline_fill=args.outline_fill, foreground_masking=args.foreground_masking)
+        mask_arguments(outline_fill=args.outline_fill, foreground_masking=args.foreground_masking,
+                       sv3d_mask_dir=args.sv3d_mask_dir)
     if not (args.prepare_only or args.pix2gestalt_only):
         checkpoint = Path(os.environ.get('CHECKPOINT_DIR', 'checkpoints')) / 'Gen3C-Cosmos-7B/model.pt'
         if not checkpoint.is_file():
@@ -193,7 +197,7 @@ def prepare(args, root):
     print(f'Saved {root / "scene_121.json"}')
 
 def generate(root, trajectory=None, *, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False,
-             backface_culling=False):
+             backface_culling=False, sv3d_mask_dir=None):
     scene_path = root / 'inputs/scene_121.json'
     if not scene_path.is_file():
         raise FileNotFoundError(f'Missing {scene_path}; prepare this example first')
@@ -211,7 +215,8 @@ def generate(root, trajectory=None, *, filter_points_threshold=1.0, outline_fill
         '--scene_spec', str(scene_path),
         '--checkpoint_dir', os.environ.get('CHECKPOINT_DIR', 'checkpoints'),
         *mask_arguments(filter_points_threshold=filter_points_threshold, outline_fill=outline_fill,
-                           foreground_masking=foreground_masking, backface_culling=backface_culling),
+                        foreground_masking=foreground_masking, backface_culling=backface_culling,
+                        sv3d_mask_dir=sv3d_mask_dir),
         '--prompt', prompt, '--num_video_frames', '121', '--height', '704', '--width', '1280',
         '--fps', '24', '--guidance', os.environ.get('GUIDANCE', '1'),
         '--seed', os.environ.get('SEED', '1'), '--num_steps', os.environ.get('NUM_STEPS', '35'),
@@ -256,7 +261,7 @@ def main():
         with log_output(root / 'occlusion.log'):
             preview_masks(root, trajectory_override, **mask_options)
     elif not args.prepare_only:
-        generate(root, trajectory_override, **mask_options)
+        generate(root, trajectory_override, sv3d_mask_dir=args.sv3d_mask_dir, **mask_options)
     print(f'Completed {EXAMPLE}. Outputs: {output_dir}')
 
 

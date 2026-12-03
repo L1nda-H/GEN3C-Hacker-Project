@@ -101,6 +101,9 @@ compare against the default preview. For a raw CPU render of a saved scene,
 pass `--backface-culling` to `python -m scripts.evaluate_real_cache_mvp` with
 `--scene-spec` and a separate `--output-dir`.
 
+For pose-conditioned novel-view masks, the [SV3D_p workflow](../../docs/SV3D_COMPOSITE.md)
+precomputes RGB views and aligned silhouettes for the duck’s 120 continuation frames.
+
 | Case | Composition | Placement in 320 × 240 preview |
 | --- | --- | --- |
 | `duck` | Duck body from `batch_0000` in `batch_0001` | Feet excluded; body height 120 pixels (half the image); lowest body pixels anchored to the measured water surface at (160, 204), with no foreground depth offset |

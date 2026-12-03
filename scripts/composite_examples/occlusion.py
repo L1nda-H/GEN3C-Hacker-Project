@@ -22,7 +22,7 @@ def add_mask_options(parser):
 
 
 def mask_arguments(*, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False,
-                   backface_culling=False):
+                   backface_culling=False, sv3d_mask_dir=None):
     arguments = ['--filter_points_threshold', str(filter_points_threshold)]
     if backface_culling:
         arguments.append('--backface-culling')
@@ -30,7 +30,9 @@ def mask_arguments(*, filter_points_threshold=1.0, outline_fill=False, foregroun
         arguments.append('--outline_fill')
     if foreground_masking:
         arguments.append('--foreground_masking')
-    if not (outline_fill or foreground_masking):
+    if sv3d_mask_dir is not None:
+        arguments.extend(['--sv3d-mask-dir', str(sv3d_mask_dir)])
+    elif not (outline_fill or foreground_masking):
         arguments.extend(['--pix2gestalt_checkpoint', str(pix2gestalt_checkpoint())])
     return arguments
 

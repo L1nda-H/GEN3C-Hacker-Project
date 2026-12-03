@@ -33,6 +33,7 @@ def create_parser():
                            help='Enable amodal masking with this pix2gestalt checkpoint')
     predictor.add_argument('--outline_fill', '--outline-fill', action='store_true',
                            help='Mark enclosed gaps in isolated object renders as unknown')
+    predictor.add_argument('--sv3d-mask-dir', type=Path, help='Use precomputed, aligned SV3D silhouettes')
     parser.add_argument('--foreground_masking', '--foreground-masking', action='store_true',
                         help='Clear environment coverage behind source depth edges')
     parser.add_argument('--pix2gestalt_seed', '--pix2gestalt-seed', type=int, default=0,
@@ -141,6 +142,8 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
             Path(args.checkpoint_dir) / 'Gen3C-Cosmos-7B' / 'model.pt')
     predictor = None
     predictor_context = nullcontext()
+    threshold = getattr(args, 'filter_points_threshold', 1.0)
+    backface_culling = getattr(args, 'backface_culling', False)
     if getattr(args, 'outline_fill', False):
         from cosmos_predict1.diffusion.inference.composite_occlusion import OutlineFillPredictor
 
@@ -153,14 +156,18 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
             steps=getattr(args, 'pix2gestalt_steps', 50),
         )
         predictor_context = closing(predictor)
+    elif getattr(args, 'sv3d_mask_dir', None) is not None:
+        from cosmos_predict1.diffusion.inference.composite_occlusion import SV3DMaskPredictor
+
+        predictor = SV3DMaskPredictor(args.sv3d_mask_dir, scene, backface_culling=backface_culling,
+                                      filter_points_threshold=threshold)
     composite_pipeline = Gen3cCompositePipeline(pipeline)
     if is_writer:
         for source in scene.to_dict()['sources']:
             log.info(f'Composite source: {json.dumps(source)}')
-    threshold = getattr(args, 'filter_points_threshold', 1.0)
     settings['filter_points_threshold'] = threshold
     composite = build_composite_scene(scene, device=device, filter_points_threshold=threshold,
-                                      backface_culling=getattr(args, 'backface_culling', False))
+                                      backface_culling=backface_culling)
     with predictor_context:
         for index, entry in enumerate(prompts):
             prompt = entry.get('prompt')
