@@ -42,7 +42,7 @@ def synthesize(reference, requirements, repo, checkpoint, steps, decoding_frames
                 batch = {
                     'cond_frames_without_noise': image,
                     'cond_frames': image + 1e-5 * torch.randn(image.shape, device=device, generator=generator),
-                    'cond_aug': torch.full((1,), 1e-5, device=device),
+                    'cond_aug': torch.full((len(clip),), 1e-5, device=device),
                     'azimuths_rad': torch.tensor(np.deg2rad([entry['azimuth'] for entry in clip]),
                                                  dtype=torch.float32, device=device),
                     'polars_rad': torch.tensor(np.deg2rad([90 - entry['elevation'] for entry in clip]),

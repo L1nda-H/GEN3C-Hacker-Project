@@ -101,8 +101,7 @@ compare against the default preview. For a raw CPU render of a saved scene,
 pass `--backface-culling` to `python -m scripts.evaluate_real_cache_mvp` with
 `--scene-spec` and a separate `--output-dir`.
 
-For pose-conditioned novel-view masks, the [SV3D_p workflow](../../docs/SV3D_COMPOSITE.md)
-precomputes RGB views and aligned silhouettes for the duck’s 120 continuation frames.
+For pose-conditioned novel-view masks, see [Run the duck demo with SV3D_p](#run-the-duck-demo-with-sv3d_p).
 
 | Case | Composition | Placement in 320 × 240 preview |
 | --- | --- | --- |
@@ -181,6 +180,36 @@ Outputs under the chosen directory:
 The default output directory has a timestamp. An explicit `--output-dir` reuses
 that directory and can overwrite outputs for the selected cases. The script
 stops on errors; use the same example script with `--generate-only` to retry it.
+
+## Run the duck demo with SV3D_p
+
+Complete the [SV3D setup](../../docs/SV3D_COMPOSITE.md#setup) on the GPU VM.
+Run these commands from the repository root in `cosmos-predict1` with the
+`SV3D_*` exports from setup. If you already have a prepared duck scene, set
+`duck_output` to its original `--output-dir` and skip the preparation command.
+
+```bash
+duck_output=outputs/duck_sv3d_demo
+
+python scripts/composite_examples/run_duck.py --prepare-only \
+  --output-dir "$duck_output"
+
+python -m scripts.composite_examples.sv3d \
+  --scene-spec "$duck_output/duck/inputs/scene_121.json" \
+  --output-dir "$duck_output/duck/sv3d" \
+  --backface-culling --filter-points-threshold 0.05
+
+python scripts/composite_examples/run_duck.py --generate-only \
+  --sv3d-mask-dir "$duck_output/duck/sv3d" \
+  --backface-culling --filter-points-threshold 0.05 \
+  --output-dir "$duck_output"
+```
+
+Inspect `$duck_output/duck/sv3d/aligned/preview_object.gif` before generation.
+The final video is `$duck_output/duck/duck.mp4`. Use the same camera path,
+backface-culling setting, and depth threshold during alignment and generation.
+Duck accepts `--sv3d-mask-dir` directly. For Cat, Creature, or Bird, use their
+runner to prepare the scene and the [composite CLI to generate with SV3D masks](../../docs/SV3D_COMPOSITE.md#other-prepared-demo-scenes).
 
 ## Camera trajectory input
 
