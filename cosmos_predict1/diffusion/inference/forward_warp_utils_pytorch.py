@@ -607,7 +607,7 @@ def pixel_cell_winner_depth(points, tangents, w2cs, intrinsics, xy):
 
 
 def _adaptive_surface_candidates(points, tangents, w2cs, intrinsics, image_size,
-                                 point_chunk_size, candidate_batch_size):
+                                 point_chunk_size, candidate_batch_size, source_side=None):
     """Yield bounded (flat pixel, camera-Z, point rank) batches.
 
     Bounding-box pixels are batched *before* polygon rejection. Even one cell
@@ -635,7 +635,14 @@ def _adaptive_surface_candidates(points, tangents, w2cs, intrinsics, image_size,
         upper = torch.where(usable[..., None], upper, rounded)
         extent = (upper - lower + 1).clamp_min(0)
         counts = extent.prod(-1)
-        counts = torch.where(usable | point_valid, counts, 0).reshape(-1)
+        valid = usable | point_valid
+        if source_side is not None:
+            side = source_side[start:start + len(chunk)].to(device)
+            # Camera position is zero in target camera space. The signed plane
+            # offset is constant over a cell, including center-point fallbacks.
+            target_offset = (normal * center).sum(-1)
+            valid &= (side == 0) | (target_offset * side > 0)
+        counts = torch.where(valid, counts, 0).reshape(-1)
         ends = counts.cumsum(0)
         total = int(ends[-1])
         lower, extent = lower.reshape(-1, 2), extent.reshape(-1, 2)
@@ -655,7 +662,7 @@ def _adaptive_surface_candidates(points, tangents, w2cs, intrinsics, image_size,
             coordinates = torch.stack(((delta * dual_u[cell]).sum(-1),
                                        (delta * dual_v[cell]).sum(-1)), -1)
             # Snap numerical noise at shared edges, then use [-.5,.5) in
-            # source-cell coordinates. This also works for back-facing cells.
+            # source-cell coordinates, independent of the orientation sign.
             coordinates = torch.where((coordinates.abs() - .5).abs() < 1e-5,
                                       coordinates.sign() * .5, coordinates)
             inside = valid & (coordinates >= -.5).all(-1) & (coordinates < .5).all(-1)
@@ -667,12 +674,14 @@ def _adaptive_surface_candidates(points, tangents, w2cs, intrinsics, image_size,
 
 @torch.no_grad()
 def adaptive_surface_winners(points, tangents, w2cs, intrinsics, image_size, *, depth_tolerance=0.,
-                             point_chunk_size=65536, candidate_batch_size=262144):
+                             point_chunk_size=65536, candidate_batch_size=262144, source_side=None):
     """Hard joint visibility for projected planar source-pixel cells.
 
     Return the same winner/minimum-depth contract as nearest_surface_winners.
     Candidate depth uses the plane at the target pixel, not the point center.
     The two passes preserve categorical tie priority without tolerance chains.
+    Optional source_side [N] signs let candidates keep only the source-facing
+    side of each cell. Zero leaves the cell two-sided.
     """
     if type(candidate_batch_size) is not int or candidate_batch_size <= 0:
         raise ValueError("Candidate batch size must be a positive integer")
@@ -680,6 +689,7 @@ def adaptive_surface_winners(points, tangents, w2cs, intrinsics, image_size, *, 
     def candidates():
         return _adaptive_surface_candidates(
             points, tangents, w2cs, intrinsics, image_size, point_chunk_size, candidate_batch_size,
+            source_side,
         )
 
     with torch.autocast(device_type=w2cs.device.type, enabled=False):

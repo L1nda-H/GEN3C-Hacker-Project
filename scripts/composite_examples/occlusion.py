@@ -14,13 +14,18 @@ def pix2gestalt_checkpoint():
 def add_mask_options(parser):
     parser.add_argument('--filter-points-threshold', type=float, default=1.0,
                         help='Depth continuity threshold for mask previews and generation (default: disabled)')
+    parser.add_argument('--backface-culling', action='store_true',
+                        help='Cull back-facing object pixels in mask previews and generation')
     parser.add_argument('--outline-fill', action='store_true', help='Mark enclosed gaps in isolated object renders')
     parser.add_argument('--foreground-masking', action='store_true',
                         help='Clear environment coverage behind source depth edges')
 
 
-def mask_arguments(*, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False):
+def mask_arguments(*, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False,
+                   backface_culling=False):
     arguments = ['--filter_points_threshold', str(filter_points_threshold)]
+    if backface_culling:
+        arguments.append('--backface-culling')
     if outline_fill:
         arguments.append('--outline_fill')
     if foreground_masking:
@@ -31,7 +36,7 @@ def mask_arguments(*, filter_points_threshold=1.0, outline_fill=False, foregroun
 
 
 def preview_masks(root, trajectory=None, *, filter_points_threshold=1.0,
-                  outline_fill=False, foreground_masking=False):
+                  outline_fill=False, foreground_masking=False, backface_culling=False):
     import numpy as np
     import torch
 
@@ -45,8 +50,11 @@ def preview_masks(root, trajectory=None, *, filter_points_threshold=1.0,
         scene.target_w2cs = camera_path(scene.cameras()[0].shape[1], load_camera_path(trajectory))
     device = torch.device('cuda')
     poses, intrinsics = scene.cameras(device)
-    composite = build_composite_scene(scene, device=device, filter_points_threshold=filter_points_threshold)
+    composite = build_composite_scene(scene, device=device, filter_points_threshold=filter_points_threshold,
+                                      backface_culling=backface_culling)
     directory = root / ('occlusion_preview' if outline_fill or foreground_masking else 'pix2gestalt_preview')
+    if backface_culling:
+        directory = directory.with_name(f'{directory.name}_culled')
     if outline_fill:
         predict_and_save_occlusion(composite, poses, intrinsics, 0, OutlineFillPredictor(), {}, directory, fps=24)
     elif not foreground_masking:

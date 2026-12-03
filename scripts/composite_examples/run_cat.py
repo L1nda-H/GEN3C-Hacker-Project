@@ -202,7 +202,8 @@ def prepare(args, root):
     print(f'Saved {root / "scene_121.json"}')
 
 
-def generate(root, trajectory=None, *, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False):
+def generate(root, trajectory=None, *, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False,
+             backface_culling=False):
     from cosmos_predict1.diffusion.inference.composite_scene import SceneSpec
 
     scene_path = root / 'inputs/scene_121.json'
@@ -221,7 +222,7 @@ def generate(root, trajectory=None, *, filter_points_threshold=1.0, outline_fill
         '--scene_spec', str(scene_path),
         '--checkpoint_dir', os.environ.get('CHECKPOINT_DIR', 'checkpoints'),
         *mask_arguments(filter_points_threshold=filter_points_threshold, outline_fill=outline_fill,
-                           foreground_masking=foreground_masking),
+                           foreground_masking=foreground_masking, backface_culling=backface_culling),
         '--prompt', prompt, '--num_video_frames', '121', '--height', '704', '--width', '1280',
         '--fps', '24', '--guidance', os.environ.get('GUIDANCE', '1'),
         '--seed', os.environ.get('SEED', '1'), '--num_steps', os.environ.get('NUM_STEPS', '35'),
@@ -265,7 +266,7 @@ def main():
             prepare(args, root)
     trajectory_override = args.camera_path if reuse_scene else None
     mask_options = dict(filter_points_threshold=args.filter_points_threshold, outline_fill=args.outline_fill,
-                        foreground_masking=args.foreground_masking)
+                        foreground_masking=args.foreground_masking, backface_culling=args.backface_culling)
     if args.pix2gestalt_only:
         with log_output(root / 'occlusion.log'):
             preview_masks(root, trajectory_override, **mask_options)

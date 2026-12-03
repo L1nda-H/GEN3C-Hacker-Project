@@ -23,6 +23,8 @@ def create_parser():
     parser.add_argument('--filter_points_threshold', type=float, default=1.0,
                         help='Reject source points at depth discontinuities. Use 0.05 for the GEN3C filter '
                              'or 1.0 to disable (default).')
+    parser.add_argument('--backface-culling', action='store_true',
+                        help='Render object pixel cells only from their source-facing side')
     parser.add_argument('--seed_removal_mask', help='Optional source-resolution grayscale mask of already removed geometry')
     parser.add_argument('--seed_plane_depths', type=json.loads,
                         help='JSON object mapping source_id:instance_id to source-camera plane depth')
@@ -157,7 +159,8 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
             log.info(f'Composite source: {json.dumps(source)}')
     threshold = getattr(args, 'filter_points_threshold', 1.0)
     settings['filter_points_threshold'] = threshold
-    composite = build_composite_scene(scene, device=device, filter_points_threshold=threshold)
+    composite = build_composite_scene(scene, device=device, filter_points_threshold=threshold,
+                                      backface_culling=getattr(args, 'backface_culling', False))
     with predictor_context:
         for index, entry in enumerate(prompts):
             prompt = entry.get('prompt')

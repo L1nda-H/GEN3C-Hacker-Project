@@ -238,6 +238,8 @@ def main(argv=None):
     parser.add_argument("--camera-travel", type=float, default=0.006,
                         help="Camera travel as a fraction of placement depth, or median valid environment depth "
                              "without an import (default: 0.006)")
+    parser.add_argument("--backface-culling", action="store_true",
+                        help="Render object pixel cells only from their source-facing side")
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/real_cache_mvp"))
     args = parser.parse_args(argv)
     if not math.isfinite(args.object_depth_multiplier) or args.object_depth_multiplier <= 0:
@@ -254,7 +256,8 @@ def main(argv=None):
         adjust_object_depth(scene, args.object_depth_multiplier)
         root.mkdir(parents=True, exist_ok=True)
         scene.save(root / "scene.json")
-        export_previews(build_composite_scene(scene, device="cpu"), *scene.cameras(), root)
+        cache = build_composite_scene(scene, device="cpu", backface_culling=args.backface_culling)
+        export_previews(cache, *scene.cameras(), root)
         return
     for flag, boxes in (("--box", [] if args.box is None else [args.box]),
                         ("--remove-environment-box", args.remove_environment_box)):
@@ -379,7 +382,7 @@ def main(argv=None):
     )
     adjust_object_depth(scene, args.object_depth_multiplier)
     scene.save(root / "scene.json")
-    cache = build_composite_scene(scene, device="cpu")
+    cache = build_composite_scene(scene, device="cpu", backface_culling=args.backface_culling)
 
     export_previews(cache, poses, intrinsics, root)
 

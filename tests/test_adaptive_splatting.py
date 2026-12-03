@@ -40,6 +40,38 @@ def scene_with_patch(labels=None, mask=None, depth=None, **options):
 
 
 class AdaptiveSplattingTests(unittest.TestCase):
+    def test_backface_culling_removes_object_before_depth_test(self):
+        intrinsic = torch.tensor([[2., 0, 2.], [0, 2., 2.], [0, 0, 1.]])
+        room = source('room', [[0., 0., 1.]])
+        prop = source('prop', [[0., 0., 2.]], ids=[1])
+        poses = torch.eye(4).repeat(1, 2, 1, 1)
+        poses[0, 1, 0, 0] = poses[0, 1, 2, 2] = -1
+        poses[0, 1, 2, 3] = 4.
+        cameras = poses, intrinsic.repeat(1, 2, 1, 1)
+
+        for enabled in (False, True):
+            scene = Cache3D_Composite(image_size=(5, 5), backface_culling=enabled)
+            for name, cache in (('room', room), ('prop', prop)):
+                scene.add_source(name, cache, is_environment=name == 'room',
+                                 source_w2c=torch.eye(4), source_intrinsics=intrinsic)
+            scene.set_selection('prop', [1])
+            _, _, _, _, isolated = next(scene.iter_object_renders(*cameras))
+            self.assertEqual(isolated[:, 2, 2].tolist(), [1., float(not enabled)])
+
+            diagnostics = scene.render_diagnostics(*cameras)
+            conditioning = scene.render_conditioning(*cameras, include_environment_winner=True)
+            self.assertEqual(diagnostics['winners'][0, :, 2, 2, 1].tolist(), [0, int(not enabled)])
+            self.assertEqual(conditioning['environment_winner'][:, 2, 2].tolist(), [True, enabled])
+            self.assertEqual(conditioning['coverage'][0, 1, :, 0, 2, 2].tolist(),
+                             [float(not enabled), float(enabled)])
+
+            if enabled:
+                # A half turn around the object's center carries its source-facing side with it.
+                turn = poses[0, 1]
+                scene.set_transform('prop', turn, instance_id=1)
+                _, _, _, _, isolated = next(scene.iter_object_renders(*cameras))
+                self.assertEqual(isolated[:, 2, 2].tolist(), [0., 1.])
+
     def test_approach_has_continuous_foreground_and_conditioning_matches_preview(self):
         scene, intrinsic = scene_with_patch(point_chunk_size=101)
         poses = torch.eye(4).repeat(1, 3, 1, 1)

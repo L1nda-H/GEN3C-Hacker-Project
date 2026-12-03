@@ -96,7 +96,8 @@ def prepare(scene_path, root, trajectory):
         export_previews(cache, preview_poses, preview_intrinsics, inputs)
 
 
-def generate(root, *, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False):
+def generate(root, *, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False,
+             backface_culling=False):
     if os.environ.get("CONDA_PREFIX"):
         os.environ.setdefault("CUDA_HOME", os.environ["CONDA_PREFIX"])
     subprocess.run([
@@ -104,7 +105,7 @@ def generate(root, *, filter_points_threshold=1.0, outline_fill=False, foregroun
         "--scene_spec", str(root / "inputs/scene_121.json"),
         "--checkpoint_dir", os.environ.get("CHECKPOINT_DIR", "checkpoints"),
         *mask_arguments(filter_points_threshold=filter_points_threshold, outline_fill=outline_fill,
-                           foreground_masking=foreground_masking),
+                           foreground_masking=foreground_masking, backface_culling=backface_culling),
         "--prompt", "A red-winged blackbird among pink magnolia blossoms. The camera moves closer "
                     "and arcs around the bird, with blurred foreground petals partially obscuring it.",
         "--num_video_frames", "121", "--height", "704", "--width", "1280", "--fps", "24",
@@ -132,7 +133,7 @@ def main():
     os.environ.setdefault("OMP_NUM_THREADS", "4")
     root = args.output_dir.resolve()
     mask_options = dict(filter_points_threshold=args.filter_points_threshold, outline_fill=args.outline_fill,
-                        foreground_masking=args.foreground_masking)
+                        foreground_masking=args.foreground_masking, backface_culling=args.backface_culling)
     scene_ready = (root / "inputs/scene_121.json").is_file()
     if args.generate_only:
         if args.camera_path is not None:

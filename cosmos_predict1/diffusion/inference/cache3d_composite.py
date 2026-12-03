@@ -38,6 +38,7 @@ class CompositeSamples:
 
     points and rgb are [K,3]; pixel_indices is [K] on the source image grid.
     Tangents are [K,2,3] full source-pixel steps in destination world.
+    source_side holds the source view's sign relative to each cell's plane.
     RGB is omitted for depth-only rendering. Returned tensors own their storage
     so consumers cannot edit child tensors.
     """
@@ -48,6 +49,7 @@ class CompositeSamples:
     rgb: torch.Tensor | None
     pixel_indices: torch.Tensor
     tangents: torch.Tensor
+    source_side: torch.Tensor | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,7 @@ class _SampleTable:
     colors: torch.Tensor | None
     metadata: torch.Tensor | None
     tangents: torch.Tensor
+    source_side: torch.Tensor | None = None
 
 
 class Cache3D_Composite:
@@ -77,7 +80,7 @@ class Cache3D_Composite:
     """
 
     def __init__(self, *, rgb_range=(-1., 1.), image_size=None, depth_tolerance=1e-5,
-                 frame_chunk_size=2, point_chunk_size=65536):
+                 frame_chunk_size=2, point_chunk_size=65536, backface_culling=False):
         if (len(rgb_range) != 2 or not all(math.isfinite(x) for x in rgb_range)
                 or rgb_range[0] >= rgb_range[1]):
             raise ValueError("RGB range must have two finite increasing bounds")
@@ -94,6 +97,7 @@ class Cache3D_Composite:
         self.depth_tolerance = depth_tolerance
         self.frame_chunk_size = frame_chunk_size
         self.point_chunk_size = point_chunk_size
+        self._backface_culling = backface_culling
         self.sources = {}
         self.environment_source_id = None
         self.selections = {}
@@ -124,7 +128,8 @@ class Cache3D_Composite:
         return dict(candidate_batch_size=_CANDIDATE_BATCH_SIZE,
                     support_depth_tolerance=_SUPPORT_DEPTH_TOLERANCE,
                     depth_tolerance=self.depth_tolerance,
-                    frame_chunk_size=self.frame_chunk_size, point_chunk_size=self.point_chunk_size)
+                    frame_chunk_size=self.frame_chunk_size, point_chunk_size=self.point_chunk_size,
+                    backface_culling=self._backface_culling)
 
     @staticmethod
     def _identity():
@@ -359,17 +364,30 @@ class Cache3D_Composite:
                     continue
                 transform = (self.source_transforms[source_id] @ self.object_transforms.get(
                     (source_id, instance_id), self._identity())).to(torch.float32)
-                transformed = points[indices].to(torch.float32) @ transform[:3, :3].T + transform[:3, 3]
-                tangents = support[indices] @ transform[:3, :3].T
+                source_points = points[indices].float()
+                source_axes = support[indices]
+                source_side = None
+                if self._backface_culling:
+                    source_side = torch.zeros(len(indices), dtype=torch.int8)
+                    if instance_id > 0:
+                        pose = self._source_cameras[source_id][0]
+                        origin = -pose[:3, 3] @ pose[:3, :3]
+                        unit = torch.nn.functional.normalize(source_axes, dim=-1, eps=1e-20)
+                        normal = torch.linalg.cross(unit[:, 0], unit[:, 1])
+                        view = torch.nn.functional.normalize(source_points - origin, dim=-1, eps=1e-20)
+                        facing = (normal * view).sum(-1)
+                        source_side = torch.where(facing.abs() > 1e-5, facing.sign(), 0).to(torch.int8)
+                transformed = source_points @ transform[:3, :3].T + transform[:3, 3]
+                tangents = source_axes @ transform[:3, :3].T
                 yield CompositeSamples(source_id, instance_id, transformed, rgb[indices] if include_rgb else None,
-                                       indices, tangents)
+                                       indices, tangents, source_side)
 
-    def _resolve_visibility(self, points, poses, intrinsics, tangents):
+    def _resolve_visibility(self, points, poses, intrinsics, tangents, *, source_side=None):
         """Replaceable visibility policy; ranks follow source/object/pixel order."""
         return adaptive_surface_winners(
             points, tangents, poses, intrinsics, self.image_size,
             depth_tolerance=self.depth_tolerance, point_chunk_size=self.point_chunk_size,
-            candidate_batch_size=_CANDIDATE_BATCH_SIZE,
+            candidate_batch_size=_CANDIDATE_BATCH_SIZE, source_side=source_side,
         )
 
     def _target_cameras(self, target_w2cs, target_intrinsics, start_frame_idx):
@@ -433,7 +451,11 @@ class Cache3D_Composite:
                 ]) if samples else torch.empty(0, 3, dtype=torch.int64)
             tangents = (torch.cat([s.tangents for s in samples]) if samples
                         else torch.empty(0, 2, 3, dtype=torch.float32))
-            self._sample_tables[source_id] = _SampleTable(points, colors, metadata, tangents)
+            source_side = None
+            if self._backface_culling:
+                source_side = (torch.cat([s.source_side for s in samples]) if samples
+                               else torch.empty(0, dtype=torch.int8))
+            self._sample_tables[source_id] = _SampleTable(points, colors, metadata, tangents, source_side)
             self._joint_table = None
         return source_ids
 
@@ -450,6 +472,7 @@ class Cache3D_Composite:
                     torch.cat([t.colors for t in tables]) if rgb else None,
                     torch.cat([t.metadata for t in tables]) if diagnostics else None,
                     torch.cat([t.tangents for t in tables]),
+                    torch.cat([t.source_side for t in tables]) if self._backface_culling else None,
                 )
         return self._joint_table
 
@@ -477,7 +500,8 @@ class Cache3D_Composite:
                 first = int(torch.searchsorted(ids, instance_id))
                 last = int(torch.searchsorted(ids, instance_id, right=True))
                 samples = _SampleTable(table.points[first:last], table.colors[first:last], None,
-                                       table.tangents[first:last])
+                                       table.tangents[first:last],
+                                       None if table.source_side is None else table.source_side[first:last])
                 for start in range(0, len(poses), self.frame_chunk_size):
                     end = start + self.frame_chunk_size
                     with torch.no_grad(), torch.autocast(device_type=poses.device.type, enabled=False):
@@ -514,7 +538,9 @@ class Cache3D_Composite:
             nearest_depth = torch.zeros_like(coverage)
         for start in range(0, frames, self.frame_chunk_size):
             end = min(start + self.frame_chunk_size, frames)
-            winner, nearest = self._resolve_visibility(points, poses[start:end], intrinsics[start:end], table.tangents)
+            winner, nearest = self._resolve_visibility(
+                points, poses[start:end], intrinsics[start:end], table.tangents, source_side=table.source_side,
+            )
             if removed_environment is not None:
                 removed_depth = self._resolve_visibility(
                     removed_environment.points, poses[start:end], intrinsics[start:end], removed_environment.tangents,

@@ -178,12 +178,12 @@ class SceneSpec:
         return cls(sources=sources, **data)
 
 
-def build_composite_scene(scene: SceneSpec, *, device='cpu', filter_points_threshold=1.0):
+def build_composite_scene(scene: SceneSpec, *, device='cpu', filter_points_threshold=1.0, backface_culling=False):
     """Validate persisted artifacts before constructing immutable static children."""
     if not 0 < filter_points_threshold <= 1:
         raise ValueError("filter_points_threshold must be in (0, 1], where 1 disables filtering")
     scene.validate()
-    composite = Cache3D_Composite(image_size=tuple(scene.image_size))
+    composite = Cache3D_Composite(image_size=tuple(scene.image_size), backface_culling=backface_culling)
     # Retain provenance from validated labels; review writers need not reload JSON.
     composite.source_provenance = {}
     for source in scene.sources:

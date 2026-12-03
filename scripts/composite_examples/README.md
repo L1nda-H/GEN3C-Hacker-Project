@@ -93,6 +93,14 @@ accept both flags. The outline preview saves per-object GIFs under
 `foreground_*.npz` masks there. Both methods mark target pixels as unknown for
 GEN3C when the environment owns their conditioning.
 
+Use `--backface-culling` for mask previews or generation to hide object surfaces
+viewed from the opposite side of their source camera. This affects both the
+isolated object render used by the mask predictor and the joint conditioning
+render. Preview directories end in `_culled` when the flag is enabled so you can
+compare against the default preview. For a raw CPU render of a saved scene,
+pass `--backface-culling` to `python -m scripts.evaluate_real_cache_mvp` with
+`--scene-spec` and a separate `--output-dir`.
+
 | Case | Composition | Placement in 320 × 240 preview |
 | --- | --- | --- |
 | `duck` | Duck body from `batch_0000` in `batch_0001` | Feet excluded; body height 120 pixels (half the image); lowest body pixels anchored to the measured water surface at (160, 204), with no foreground depth offset |
