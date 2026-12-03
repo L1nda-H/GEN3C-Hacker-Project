@@ -13,7 +13,7 @@ import sys
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.composite_examples.sdamodal import add_mask_options, preview_sdamodal, sdamodal_arguments
+from scripts.composite_examples.occlusion import add_mask_options, preview_masks, mask_arguments
 
 
 class Tee:
@@ -42,7 +42,7 @@ def parse_args():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--prepare-only', action='store_true', help='Prepare sources and CPU previews')
     mode.add_argument('--generate-only', action='store_true', help='Generate from an already prepared scene')
-    mode.add_argument('--sdamodal-only', '--mask-only', action='store_true', help='Save masks without GEN3C generation')
+    mode.add_argument('--c2f-seg-only', '--mask-only', action='store_true', help='Save masks without GEN3C generation')
     parser.add_argument('--output-dir', type=Path, default=os.environ.get('OUTPUT_DIR'),
                         help='Output directory; defaults to a new timestamped directory')
     parser.add_argument('--camera-path', type=Path, help='Timed w2c poses JSON; defaults to trajectories/creature.json')
@@ -55,9 +55,9 @@ def preflight(args, *, needs_preparation):
     if not args.prepare_only:
         import torch
         if not torch.cuda.is_available():
-            raise RuntimeError('CUDA is required for SDAmodal and GEN3C; use --prepare-only on CPU')
-        sdamodal_arguments(outline_fill=args.outline_fill, foreground_masking=args.foreground_masking)
-    if not (args.prepare_only or args.sdamodal_only):
+            raise RuntimeError('CUDA is required for mask previews and GEN3C; use --prepare-only on CPU')
+        mask_arguments(outline_fill=args.outline_fill, foreground_masking=args.foreground_masking)
+    if not (args.prepare_only or args.c2f_seg_only):
         checkpoint = Path(os.environ.get('CHECKPOINT_DIR', 'checkpoints')) / 'Gen3C-Cosmos-7B/model.pt'
         if not checkpoint.is_file():
             raise FileNotFoundError(f'Missing {checkpoint}; see docs/GCP_COMPOSITE_INFERENCE.md')
@@ -144,7 +144,7 @@ def generate(root, trajectory=None, *, filter_points_threshold=1.0, outline_fill
         sys.executable, '-m', 'cosmos_predict1.diffusion.inference.gen3c_composite',
         '--scene_spec', str(scene_path),
         '--checkpoint_dir', os.environ.get('CHECKPOINT_DIR', 'checkpoints'),
-        *sdamodal_arguments(filter_points_threshold=filter_points_threshold, outline_fill=outline_fill,
+        *mask_arguments(filter_points_threshold=filter_points_threshold, outline_fill=outline_fill,
                            foreground_masking=foreground_masking),
         '--prompt', prompt, '--num_video_frames', '121', '--height', '704', '--width', '1280',
         '--fps', '24', '--guidance', os.environ.get('GUIDANCE', '1'),
@@ -177,7 +177,7 @@ def main():
         raise ValueError('REMOVE_BED_CAT must be 0 or 1')
     output_dir = (args.output_dir or Path('outputs') / f'{EXAMPLE}_{datetime.now():%Y%m%d_%H%M%S}').resolve()
     root = output_dir / EXAMPLE
-    reuse_scene = args.generate_only or (args.sdamodal_only and (root / 'inputs/scene_121.json').is_file())
+    reuse_scene = args.generate_only or (args.c2f_seg_only and (root / 'inputs/scene_121.json').is_file())
     preflight(args, needs_preparation=not reuse_scene)
     root.mkdir(parents=True, exist_ok=True)
     print(f'Outputs: {output_dir}', flush=True)
@@ -187,9 +187,9 @@ def main():
     trajectory_override = args.camera_path if reuse_scene else None
     mask_options = dict(filter_points_threshold=args.filter_points_threshold, outline_fill=args.outline_fill,
                         foreground_masking=args.foreground_masking)
-    if args.sdamodal_only:
-        with log_output(root / 'sdamodal.log'):
-            preview_sdamodal(root, trajectory_override, **mask_options)
+    if args.c2f_seg_only:
+        with log_output(root / 'occlusion.log'):
+            preview_masks(root, trajectory_override, **mask_options)
     elif not args.prepare_only:
         generate(root, trajectory_override, **mask_options)
     print(f'Completed {EXAMPLE}. Outputs: {output_dir}')

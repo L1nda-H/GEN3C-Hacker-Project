@@ -17,9 +17,8 @@ For each target frame and selected object:
 1. Render the object independently at its placed position using the target camera.
    Render the environment separately using the same camera.
 2. Predict the object's full silhouette with a pretrained amodal segmentation
-   model. Supply the incomplete render, its coverage, and the original object
-   reference through a predictor adapter where supported. See
-   [SDAmodal integration](SDAMODAL_INTEGRATION.md) for that model's setup and preprocessing.
+   model. C2F-Seg takes consecutive incomplete target-view renders and their
+   coverage. See [C2F-Seg setup](C2F_SEG_INTEGRATION.md) for setup and preprocessing.
 3. Compute missing coverage: `missing = predicted_silhouette & ~object_coverage`.
    Ensure the predicted silhouette includes observed object coverage.
 4. Resolve visibility between observed surfaces using the existing shared depth
@@ -58,7 +57,7 @@ owned by environment instance `0`, including when its source also supplies objec
 - `cache3d_composite.py`: expose independent per-object renders before joint
   visibility resolution. Current source buffers are produced after the shared
   depth test and cannot substitute for these inputs.
-- New predictor module: accept object renders and references; return target-sized
+- New predictor module: accept object renders and coverage; return target-sized
   silhouettes. Keep model-specific preprocessing behind an adapter. Select a
   pretrained model by evaluating incomplete renders; ordinary segmentation does
   not infer absent surfaces. Reference conditioning depends on model support.

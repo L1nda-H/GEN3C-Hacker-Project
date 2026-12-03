@@ -252,6 +252,23 @@ class CompositePipelineTests(unittest.TestCase):
             self.assertFalse(after['coverage'][0, :, 1, 0, :, 3].any())
             np.testing.assert_array_equal(before['rgb'][:, :, 0], after['rgb'][:, :, 0])
 
+    def test_video_amodal_predictor_uses_consecutive_frames_and_preserves_overlap(self):
+        def predict_clip(_rgb, observed):
+            masks = torch.stack(observed)
+            self.assertEqual(masks.shape, (3, self.h, self.w))
+            self.assertTrue(masks[:, :, :3].all())
+            masks[:, :, 3] = True
+            if predict.call_count == 2:
+                masks[0, :, 3] = False
+            return masks
+
+        predict = Mock(side_effect=predict_clip)
+        predictor = SimpleNamespace(sequence_length=24, predict_sequence=predict, metadata={'name': 'video'})
+        self.generate(occlusion_predictor=predictor)
+        self.assertEqual(predict.call_count, 2)
+        for call in self.diffusion.generate.call_args_list:
+            self.assertFalse(call.kwargs['rendered_warp_masks'][..., 3].bool().any())
+
     def test_foreground_mask_reaches_diffusion_without_a_predictor(self):
         composite = build_composite_scene(self.scene)
         expected = torch.zeros((3, self.h, self.w), dtype=torch.bool)

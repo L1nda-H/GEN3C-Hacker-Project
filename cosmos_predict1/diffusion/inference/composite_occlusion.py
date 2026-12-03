@@ -1,5 +1,7 @@
 """Masks for unknown object coverage in composite conditioning."""
 
+from itertools import groupby, islice
+
 import cv2
 import numpy as np
 import torch
@@ -28,16 +30,20 @@ def predict_missing_masks(composite, poses, intrinsics, start, predictor, bounda
     frames = poses.shape[1]
     union = torch.zeros((frames, *composite.image_size), dtype=torch.bool, device=poses.device)
     next_boundary = {}
-    for source, instance, first, rgb, coverage in composite.iter_object_renders(poses, intrinsics, start):
-        key = source, instance
-        for index, (image, mask) in enumerate(zip(rgb, coverage)):
-            frame = first + index
+    renders = composite.iter_object_renders(poses, intrinsics, start)
+    batch_predict = getattr(predictor, 'predict_sequence', None)
+    for key, object_renders in groupby(renders, key=lambda render: render[:2]):
+        inputs = ((first + index, image, mask.bool()) for _, _, first, rgb, coverage in object_renders
+                  for index, (image, mask) in enumerate(zip(rgb, coverage)))
+        if batch_predict is not None:
+            predictions = _predict_sequence(batch_predict, predictor.sequence_length, inputs)
+        else:
+            predictions = _predict_frames(predictor.predict, inputs, start if key in boundary else None)
+        for frame, observed, prediction in predictions:
             offset = frame - start
-            observed = mask.bool()
             if offset == 0 and key in boundary:
                 silhouette = boundary[key].to(device=observed.device)
-            elif observed.any():
-                prediction = predictor.predict(image, observed)
+            elif prediction is not None or observed.any():
                 if not isinstance(prediction, torch.Tensor) or prediction.shape != observed.shape:
                     raise ValueError("Amodal predictor must return a tensor with target shape [H,W]")
                 if prediction.dtype != torch.bool:
@@ -50,8 +56,23 @@ def predict_missing_masks(composite, poses, intrinsics, start, predictor, bounda
             if offset == frames - 1:
                 next_boundary[key] = silhouette.cpu()
             if review is not None:
-                review(frame, source, instance, observed, silhouette, missing)
+                review(frame, *key, observed, silhouette, missing)
     return union, next_boundary
+
+
+def _predict_frames(predict, inputs, overlap):
+    for frame, image, observed in inputs:
+        prediction = predict(image, observed) if frame != overlap and observed.any() else None
+        yield frame, observed, prediction
+
+
+def _predict_sequence(predict, length, inputs):
+    while clip := list(islice(inputs, length)):
+        frame_indices, rgb, coverage = zip(*clip)
+        silhouettes = predict(rgb, coverage)
+        if not isinstance(silhouettes, torch.Tensor) or silhouettes.shape != (len(clip), *coverage[0].shape):
+            raise ValueError("Video amodal predictor must return a tensor with target shape [T,H,W]")
+        yield from zip(frame_indices, coverage, silhouettes)
 
 
 def apply_missing_object_masks(rendered, missing, environment_slot):

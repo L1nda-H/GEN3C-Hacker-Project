@@ -4,12 +4,11 @@ import os
 from pathlib import Path
 
 
-def sdamodal_models():
-    checkpoint = Path(os.environ.get('SDAMODAL_CHECKPOINT', 'checkpoints/ckpt_SDAmodal.tar')).expanduser()
-    if not checkpoint.is_file():
-        raise FileNotFoundError(f'Missing {checkpoint}; see docs/SDAMODAL_INTEGRATION.md')
-    dift_model = os.environ.get('SDAMODAL_DIFT_MODEL', 'sd2-community/stable-diffusion-2-1')
-    return checkpoint, dift_model
+def c2f_seg_checkpoint_dir():
+    path = Path(os.environ.get('C2F_SEG_CHECKPOINT_DIR', 'checkpoints/c2f-seg-movid')).expanduser()
+    if not path.is_dir():
+        raise FileNotFoundError(f'Missing {path}; see docs/C2F_SEG_INTEGRATION.md')
+    return path.resolve()
 
 
 def add_mask_options(parser):
@@ -20,20 +19,19 @@ def add_mask_options(parser):
                         help='Clear environment coverage behind source depth edges')
 
 
-def sdamodal_arguments(*, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False):
+def mask_arguments(*, filter_points_threshold=1.0, outline_fill=False, foreground_masking=False):
     arguments = ['--filter_points_threshold', str(filter_points_threshold)]
     if outline_fill:
         arguments.append('--outline_fill')
     if foreground_masking:
         arguments.append('--foreground_masking')
     if not (outline_fill or foreground_masking):
-        checkpoint, dift_model = sdamodal_models()
-        arguments.extend(['--sdamodal_checkpoint', str(checkpoint), '--sdamodal_dift_model', dift_model])
+        arguments.extend(['--c2f-seg-checkpoint-dir', str(c2f_seg_checkpoint_dir())])
     return arguments
 
 
-def preview_sdamodal(root, trajectory=None, *, filter_points_threshold=1.0,
-                    outline_fill=False, foreground_masking=False):
+def preview_masks(root, trajectory=None, *, filter_points_threshold=1.0,
+                  outline_fill=False, foreground_masking=False):
     import numpy as np
     import torch
 
@@ -48,15 +46,14 @@ def preview_sdamodal(root, trajectory=None, *, filter_points_threshold=1.0,
     device = torch.device('cuda')
     poses, intrinsics = scene.cameras(device)
     composite = build_composite_scene(scene, device=device, filter_points_threshold=filter_points_threshold)
-    directory = root / ('occlusion_preview' if outline_fill or foreground_masking else 'sdamodal_preview')
+    directory = root / ('occlusion_preview' if outline_fill or foreground_masking else 'c2f_seg_preview')
     predictor = None
     if outline_fill:
         predictor = OutlineFillPredictor()
     elif not foreground_masking:
-        from cosmos_predict1.diffusion.inference.sdamodal_predictor import SDAmodalPredictor
+        from cosmos_predict1.diffusion.inference.c2f_seg_predictor import C2FSegPredictor
 
-        checkpoint, dift_model = sdamodal_models()
-        predictor = SDAmodalPredictor(checkpoint, device=device, dift_model=dift_model)
+        predictor = C2FSegPredictor(c2f_seg_checkpoint_dir(), device=device)
     if predictor is not None:
         predict_and_save_occlusion(composite, poses, intrinsics, 0, predictor, {}, directory, fps=24)
     if foreground_masking:

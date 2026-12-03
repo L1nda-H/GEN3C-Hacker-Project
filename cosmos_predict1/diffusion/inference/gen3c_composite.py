@@ -26,14 +26,13 @@ def create_parser():
     parser.add_argument('--seed_plane_depths', type=json.loads,
                         help='JSON object mapping source_id:instance_id to source-camera plane depth')
     predictor = parser.add_mutually_exclusive_group()
-    predictor.add_argument('--sdamodal_checkpoint', type=Path, help='Enable amodal masking with this SDAmodal checkpoint')
+    predictor.add_argument('--c2f-seg-checkpoint-dir', type=Path,
+                           help='Enable C2F-Seg amodal masking with the MOViD-A checkpoints in this directory')
     predictor.add_argument('--outline_fill', '--outline-fill', action='store_true',
                            help='Mark enclosed gaps in isolated object renders as unknown')
     parser.add_argument('--foreground_masking', '--foreground-masking', action='store_true',
                         help='Clear environment coverage behind source depth edges')
-    parser.add_argument('--sdamodal_dift_model', default='stabilityai/stable-diffusion-2-1',
-                        help='DIFT model ID or local Diffusers model directory')
-    parser.add_argument('--sdamodal_seed', type=int, default=0, help='Independent SDAmodal prediction seed')
+    parser.add_argument('--c2f-seg-seed', type=int, default=42, help='Independent C2F-Seg mask sampling seed')
     parser.add_argument('--checkpoint_revision', help='Immutable checkpoint revision; otherwise hash model.pt')
     return parser
 
@@ -139,11 +138,11 @@ def _save_generations(args, pipeline, scene, device, *, prompts=None):
         from cosmos_predict1.diffusion.inference.composite_occlusion import OutlineFillPredictor
 
         predictor = OutlineFillPredictor()
-    elif getattr(args, 'sdamodal_checkpoint', None) is not None:
-        from cosmos_predict1.diffusion.inference.sdamodal_predictor import SDAmodalPredictor
+    elif getattr(args, 'c2f_seg_checkpoint_dir', None) is not None:
+        from cosmos_predict1.diffusion.inference.c2f_seg_predictor import C2FSegPredictor
 
-        predictor = SDAmodalPredictor(args.sdamodal_checkpoint, device=device,
-                                      dift_model=args.sdamodal_dift_model, seed=args.sdamodal_seed)
+        predictor = C2FSegPredictor(args.c2f_seg_checkpoint_dir, device=device,
+                                    seed=getattr(args, 'c2f_seg_seed', 42))
     composite_pipeline = Gen3cCompositePipeline(pipeline)
     if is_writer:
         for source in scene.to_dict()['sources']:
